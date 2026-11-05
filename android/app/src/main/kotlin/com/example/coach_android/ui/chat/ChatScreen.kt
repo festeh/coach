@@ -179,8 +179,8 @@ fun ChatScreen(
                     .imePadding(),
         ) {
             ChatHeader(
-                connecting = state.connecting,
-                streaming = state.streaming,
+                connecting = state.connecting || state.turn?.phase == Turn.Phase.REACHING,
+                streaming = state.turn?.phase == Turn.Phase.REPLYING,
                 agentLocked = state.agentLocked,
                 releaseLeftSeconds = state.releaseLeftSeconds,
                 onClear = { confirmClear = true },
@@ -250,7 +250,7 @@ fun ChatScreen(
                         follow = true
                         scope.launch { listState.scrollToEnd(state.messages.lastIndex, animated = true) }
                     },
-                    hasNewContent = state.streaming,
+                    hasNewContent = state.turn != null,
                 )
             }
 
@@ -264,7 +264,7 @@ fun ChatScreen(
                         input = ""
                     }
                 },
-                enabled = !state.streaming,
+                enabled = state.turn == null,
             )
         }
     }

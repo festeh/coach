@@ -41,10 +41,28 @@ data class PendingOk(
     val offer: OkOffer?,
 )
 
+// The reason the coach owes an answer to, from send until the answer is done.
+// A socket that is down at send, or drops mid-turn, means trying again, not a
+// free pass: the fallback waits until the coach has stayed out of reach for
+// REACH_TIMEOUT_MS.
+data class Turn(
+    val text: String,
+    val sentAt: Instant,
+    val phase: Phase = Phase.REACHING,
+) {
+    enum class Phase {
+        // Waiting for the coach's connection; the next one sends the reason.
+        REACHING,
+
+        // With the coach; the reply is on its way.
+        REPLYING,
+    }
+}
+
 data class ChatUiState(
     val messages: List<ChatMessage> = emptyList(),
     val connecting: Boolean = false,
-    val streaming: Boolean = false,
+    val turn: Turn? = null,
     val error: String? = null,
     val agentLocked: Boolean = true,
     val releaseLeftSeconds: Int = 0,
@@ -54,6 +72,25 @@ data class ChatUiState(
     // app and calls onReturned().
     val returnTo: BlockedApp? = null,
 )
+
+internal enum class InFlight { UNHEARD, ANSWERED, UNANSWERED }
+
+// What a replayed thread says about a turn whose socket dropped. The server
+// stamps a message when it takes it, so a match stamped before the phone sent
+// it (beyond a little clock skew) is an earlier message in the same words.
+internal fun Turn.inFlight(history: List<ChatMessage>): InFlight {
+    val heard =
+        history.indexOfLast {
+            it.role == ChatMessage.Role.USER && it.content == text && it.at?.isBefore(sentAt.minus(CLOCK_SKEW)) == false
+        }
+    return when {
+        heard < 0 -> InFlight.UNHEARD
+        history.drop(heard + 1).any { it.role == ChatMessage.Role.ASSISTANT } -> InFlight.ANSWERED
+        else -> InFlight.UNANSWERED
+    }
+}
+
+private val CLOCK_SKEW: Duration = Duration.ofSeconds(5)
 
 class ChatViewModel(
     application: Application,
@@ -66,6 +103,7 @@ class ChatViewModel(
     private var eventsJob: Job? = null
     private var focusJob: Job? = null
     private var okExpiryJob: Job? = null
+    private var reachTimeout: Job? = null
 
     // Offers already taken this session, so a replayed history can't hand the
     // same OK out twice.
@@ -108,27 +146,17 @@ class ChatViewModel(
     }
 
     fun send(content: String) {
-        val trimmed = content.trim()
-        if (trimmed.isEmpty()) return
-        val chat = chatService()
-        if (chat == null || !chat.connected) {
-            // The coach can't hear the reason, but it still counts: the user is
-            // let in rather than left walled by an outage.
-            offerFallback(_state.value.messages + ChatMessage(role = ChatMessage.Role.USER, content = trimmed))
-            return
-        }
-        val newMessages =
-            _state.value.messages +
-                ChatMessage(role = ChatMessage.Role.USER, content = trimmed) +
-                ChatMessage(role = ChatMessage.Role.ASSISTANT, content = "", streaming = true)
+        val text = content.trim()
+        if (text.isEmpty() || _state.value.turn != null) return
+        val turn = Turn(text, Instant.now())
         _state.value =
             _state.value.copy(
-                messages = newMessages,
-                streaming = true,
+                messages = _state.value.messages + ChatMessage(role = ChatMessage.Role.USER, content = text, at = turn.sentAt),
+                turn = turn,
                 error = null,
                 pendingOk = null,
             )
-        chat.send(trimmed, _state.value.blockedApp?.label)
+        deliver()
     }
 
     // Release for the OK's minutes, then — when the chat came from a wall —
@@ -174,7 +202,7 @@ class ChatViewModel(
     // and the coach still remembers it. Not mid-reply, which would leave the
     // reply's OK without the reason it answers.
     fun clear() {
-        if (_state.value.streaming) return
+        if (_state.value.turn != null) return
         prefs.saveAgentChatClearedAt(Instant.now().toEpochMilli())
         okExpiryJob?.cancel()
         _state.value = _state.value.copy(messages = visible(_state.value.messages), pendingOk = null)
@@ -190,14 +218,26 @@ class ChatViewModel(
     private fun reduce(event: ChatEvent) {
         when (event) {
             is ChatEvent.History -> {
-                val messages = visible(event.messages)
-                _state.value =
-                    _state.value.copy(
-                        messages = messages,
-                        connecting = false,
-                        error = null,
-                    )
-                showOk(latestOk(messages))
+                val history = visible(event.messages)
+                _state.value = _state.value.copy(messages = history, connecting = false, error = null)
+                val turn = _state.value.turn
+                if (turn == null) showOk(latestOk(history)) else resume(turn, history)
+            }
+            is ChatEvent.Disconnected -> {
+                val turn = _state.value.turn
+                if (turn == null) {
+                    _state.value = _state.value.copy(connecting = false, error = event.message)
+                } else {
+                    // The service is already retrying; the reason waits for
+                    // its next connection.
+                    _state.value =
+                        _state.value.copy(
+                            connecting = false,
+                            messages = _state.value.messages.settled(),
+                            turn = turn.copy(phase = Turn.Phase.REACHING),
+                        )
+                    reach()
+                }
             }
             is ChatEvent.Connecting -> {
                 _state.value = _state.value.copy(connecting = true)
@@ -218,7 +258,7 @@ class ChatViewModel(
                         streaming = true,
                     )
                 }
-                _state.value = _state.value.copy(messages = msgs, streaming = true)
+                _state.value = _state.value.copy(messages = msgs)
             }
             is ChatEvent.Ok -> {
                 // The OK belongs to this turn's reply: it goes on the reply
@@ -233,7 +273,7 @@ class ChatViewModel(
                     msgs += ChatMessage(role = ChatMessage.Role.ASSISTANT, content = "", ok = event.offer)
                 }
                 _state.value = _state.value.copy(messages = msgs)
-                if (!_state.value.streaming) showOk(latestOk(msgs))
+                if (_state.value.turn == null) showOk(latestOk(msgs))
             }
             is ChatEvent.Done -> {
                 val msgs = _state.value.messages.toMutableList()
@@ -243,29 +283,89 @@ class ChatViewModel(
                 if (lastIdx >= 0 && msgs[lastIdx].streaming) {
                     msgs[lastIdx] = msgs[lastIdx].copy(streaming = false, at = Instant.now())
                 }
-                _state.value = _state.value.copy(messages = msgs, streaming = false)
+                _state.value = _state.value.copy(messages = msgs)
+                endTurn()
                 showOk(latestOk(msgs))
             }
             is ChatEvent.Error -> {
-                val turnFailed = _state.value.streaming
-                val msgs = _state.value.messages.toMutableList()
-                // Drop trailing empty streaming bubble if the request errored before any content.
-                val lastIdx = msgs.indexOfLast { it.role == ChatMessage.Role.ASSISTANT }
-                if (lastIdx >= 0 && msgs[lastIdx].streaming && msgs[lastIdx].content.isEmpty()) {
-                    msgs.removeAt(lastIdx)
-                }
-                _state.value =
-                    _state.value.copy(
-                        messages = msgs,
-                        streaming = false,
-                        connecting = false,
-                        error = event.message,
-                    )
-                // A reason that got no answer still lets the user in.
-                if (turnFailed) offerFallback(msgs)
+                _state.value = _state.value.copy(connecting = false, error = event.message)
+                // The coach's side failed the turn; a reason that got no
+                // answer still lets the user in.
+                if (_state.value.turn != null) failTurn()
             }
         }
     }
+
+    // Sends the turn's reason if the coach is listening. If not, connects now;
+    // the next history sends it.
+    private fun deliver() {
+        val turn = _state.value.turn ?: return
+        val chat = chatService() ?: return failTurn()
+        if (chat.send(turn.text, _state.value.blockedApp?.label)) {
+            reachTimeout?.cancel()
+            _state.value =
+                _state.value.copy(
+                    messages = _state.value.messages + ChatMessage(role = ChatMessage.Role.ASSISTANT, content = "", streaming = true),
+                    turn = turn.copy(phase = Turn.Phase.REPLYING),
+                )
+        } else {
+            chat.connect()
+            reach()
+        }
+    }
+
+    // The connection gets REACH_TIMEOUT_MS, over the service's own retries,
+    // before the user is let in without the coach.
+    private fun reach() {
+        if (reachTimeout?.isActive == true) return
+        reachTimeout =
+            viewModelScope.launch {
+                delay(REACH_TIMEOUT_MS)
+                failTurn()
+            }
+    }
+
+    // A new connection replayed the thread while a turn was open.
+    private fun resume(
+        turn: Turn,
+        history: List<ChatMessage>,
+    ) {
+        when (turn.inFlight(history)) {
+            // Lost on the way: say it again on this connection.
+            InFlight.UNHEARD -> {
+                _state.value =
+                    _state.value.copy(
+                        messages = history + ChatMessage(role = ChatMessage.Role.USER, content = turn.text, at = turn.sentAt),
+                    )
+                deliver()
+            }
+            // Answered while the socket was down: show the answer and its OK.
+            InFlight.ANSWERED -> {
+                endTurn()
+                showOk(latestOk(history))
+            }
+            // Heard, but the answer went down with the old socket. Saying it
+            // again would start a second turn on the coach's side.
+            InFlight.UNANSWERED -> failTurn()
+        }
+    }
+
+    private fun endTurn() {
+        reachTimeout?.cancel()
+        _state.value = _state.value.copy(turn = null)
+    }
+
+    // The coach can't take this reason: let the user in anyway, rather than
+    // leave them walled by an outage.
+    private fun failTurn() {
+        endTurn()
+        offerFallback(_state.value.messages.settled())
+    }
+
+    // Once nothing more is coming on this socket: a reply that never started
+    // goes, one cut short stays as far as it got.
+    private fun List<ChatMessage>.settled() =
+        mapNotNull { if (!it.streaming) it else it.copy(streaming = false).takeIf { m -> m.content.isNotEmpty() } }
 
     // A local notice with its own OK, for the reason in the last user message.
     private fun offerFallback(messages: List<ChatMessage>) {
@@ -280,7 +380,6 @@ class ChatViewModel(
         _state.value =
             _state.value.copy(
                 messages = withNotice,
-                streaming = false,
                 pendingOk =
                     PendingOk(
                         messageIndex = withNotice.lastIndex,
@@ -337,5 +436,10 @@ class ChatViewModel(
         // How long the OK waits for the server's release before handing the
         // app back anyway.
         private const val RELEASE_WAIT_MS = 5_000L
+
+        // How long a reason waits for the coach's connection before the user
+        // is let in without it. The service retries meanwhile: at once, then
+        // about 2, 5 and 12 seconds in when each try fails fast.
+        private const val REACH_TIMEOUT_MS = 20_000L
     }
 }

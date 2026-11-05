@@ -87,11 +87,26 @@ class AgentChatService(
     private val client = WebSocketTransport.client
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var webSocket: WebSocket? = null
-    private var isConnected = false
-    private var isConnecting = false
+
+    // Where the chat socket stands. Every change happens under `lock`.
+    private enum class Link {
+        OFF, // no screen wants it
+        WAITING, // wanted; the next retry is pending
+        CONNECTING,
+        OPEN, // up, but the thread is not replayed yet
+        READY, // thread replayed: a message sent now reaches the coach and stays in view
+    }
+
+    private val lock = Any()
+    private var link = Link.OFF
+
+    // The current socket. Callbacks from any other are from an older socket
+    // and are ignored: a close that landed after Retry had opened a new socket
+    // used to mark the healthy one as down, and every reason sent on it fell
+    // back to a free pass until something else reconnected.
+    private var connection: Connection? = null
+
     private val reconnect = ReconnectScheduler(scope, BASE_RECONNECT_DELAY_MS)
-    private var shouldReconnect = false
 
     private val _events = MutableSharedFlow<ChatEvent>(extraBufferCapacity = Channel.UNLIMITED)
     val events: SharedFlow<ChatEvent> = _events.asSharedFlow()
@@ -104,43 +119,36 @@ class AgentChatService(
         _events.tryEmit(event)
     }
 
-    // Whether a reason sent now would reach the coach. When it wouldn't, the
-    // chat lets the user in on its own rather than leaving them walled.
-    val connected: Boolean get() = isConnected
-
+    // Connects right away, skipping any backoff wait still pending: someone is
+    // looking at the chat, or waiting to send.
     fun connect() {
         if (wsUrl.isEmpty()) {
             Log.w(tag, "Agent chat URL not configured")
             emit(ChatEvent.Error("Agent server URL not configured"))
             return
         }
-        shouldReconnect = true
-        if (isConnecting || isConnected) return
-        openSocket()
+        reconnect.reset()
+        synchronized(lock) { if (link == Link.OFF || link == Link.WAITING) open() }
     }
 
     fun disconnect() {
         Log.i(tag, "Disconnecting agent chat WebSocket")
-        shouldReconnect = false
         reconnect.reset()
-        webSocket?.close(1000, "Client disconnecting")
-        webSocket = null
-        isConnected = false
-        isConnecting = false
+        synchronized(lock) {
+            link = Link.OFF
+            connection?.socket?.close(1000, "Client disconnecting")
+            connection = null
+        }
     }
 
     // `blocked` names the app the user was walled from, so the coach can ask
-    // about it; null when the chat was opened by hand.
+    // about it; null when the chat was opened by hand. False unless the socket
+    // is READY; the caller keeps the message for the next connection.
     fun send(
         content: String,
         blocked: String? = null,
-    ) {
-        val ws = webSocket
-        if (!isConnected || ws == null) {
-            Log.w(tag, "send() called while not connected (isConnected=$isConnected, ws=${ws != null})")
-            emit(ChatEvent.Error("Not connected"))
-            return
-        }
+    ): Boolean {
+        val socket = synchronized(lock) { connection?.socket?.takeIf { link == Link.READY } } ?: return false
         val frame =
             json.encodeToString(
                 JsonObject.serializer(),
@@ -152,55 +160,75 @@ class AgentChatService(
                     }
                 },
             )
-        val queued = ws.send(frame)
-        if (!queued) {
-            Log.w(tag, "WebSocket.send() returned false; frame not queued")
-            emit(ChatEvent.Error("Failed to send (queue closed)"))
-        }
+        return socket.send(frame)
     }
 
-    private fun openSocket() {
-        isConnecting = true
+    // Under `lock`.
+    private fun open() {
+        // A socket still half-open from before must not linger beside the new one.
+        connection?.socket?.cancel()
+        val next = Connection()
+        connection = next
+        link = Link.CONNECTING
         emit(ChatEvent.Connecting)
         Log.i(tag, "Connecting to agent chat: ${SafeUrl.redacted(wsUrl)}")
-        val request = Request.Builder().url(wsUrl).build()
-        webSocket = client.newWebSocket(request, listener)
+        next.socket = client.newWebSocket(Request.Builder().url(wsUrl).build(), next)
     }
 
-    private val listener =
-        object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
+    private inner class Connection : WebSocketListener() {
+        var socket: WebSocket? = null
+
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            synchronized(lock) {
+                if (connection !== this) {
+                    webSocket.cancel()
+                    return
+                }
                 Log.i(tag, "Agent chat connected")
-                isConnected = true
-                isConnecting = false
-                reconnect.reset()
+                link = Link.OPEN
                 emit(ChatEvent.Connected)
             }
-
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                handleMessage(text)
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                Log.e(tag, "Agent chat error: ${t.message}")
-                isConnected = false
-                isConnecting = false
-                emit(ChatEvent.Error(t.message ?: "Connection failed"))
-                scheduleReconnect()
-            }
-
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                Log.i(tag, "Agent chat closing: $code $reason")
-                isConnected = false
-            }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                Log.i(tag, "Agent chat closed: $code $reason")
-                isConnected = false
-                isConnecting = false
-                if (shouldReconnect && code != 1000) scheduleReconnect()
-            }
         }
+
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            synchronized(lock) { if (connection === this) handleMessage(text) }
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            Log.e(tag, "Agent chat error: ${t.message}")
+            lost(t.message ?: "Connection failed")
+        }
+
+        // The server is closing (a restart, say). Close back right away rather
+        // than wait out the server's timeout, then reconnect.
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            Log.i(tag, "Agent chat closing: $code $reason")
+            webSocket.close(1000, null)
+            lost("Coach closed the connection")
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            lost("Connection closed")
+        }
+
+        // This socket is gone: say so once, and retry until disconnect() —
+        // never a fixed number of tries, which used to leave the chat dead
+        // after a server restart.
+        private fun lost(reason: String) {
+            val wasUp =
+                synchronized(lock) {
+                    if (connection !== this || link == Link.WAITING) return
+                    val up = link == Link.OPEN || link == Link.READY
+                    link = Link.WAITING
+                    emit(ChatEvent.Disconnected(reason))
+                    up
+                }
+            // A socket that got up earns the shortest wait again.
+            if (wasUp) reconnect.reset()
+            val delayMs = reconnect.schedule { synchronized(lock) { if (link == Link.WAITING) open() } } ?: return
+            Log.i(tag, "Agent chat reconnect attempt ${reconnect.attempts} in ${delayMs / 1000}s")
+        }
+    }
 
     private fun handleMessage(text: String) {
         try {
@@ -226,6 +254,7 @@ class AgentChatService(
                                 ok = okEvent(m["events"]),
                             )
                         }
+                    link = Link.READY
                     emit(ChatEvent.History(messages))
                 }
                 ServerFrame.CHUNK -> {
@@ -278,16 +307,6 @@ class AgentChatService(
         } catch (e: Exception) {
             null
         }
-
-    // Retried as long as a screen wants the socket — shouldReconnect is cleared on
-    // disconnect(), so this stops when the chat closes rather than after a fixed
-    // number of tries. A capped attempt count used to leave the chat dead after a
-    // server restart, with only the error banner's Retry to bring it back.
-    private fun scheduleReconnect() {
-        if (!shouldReconnect) return
-        val delayMs = reconnect.schedule { if (shouldReconnect) openSocket() } ?: return
-        Log.i(tag, "Agent chat reconnect attempt ${reconnect.attempts} in ${delayMs / 1000}s")
-    }
 
     fun dispose() {
         disconnect()

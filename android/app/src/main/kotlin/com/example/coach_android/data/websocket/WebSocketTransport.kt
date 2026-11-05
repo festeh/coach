@@ -10,5 +10,10 @@ internal object WebSocketTransport {
         OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MINUTES)
+            // A socket the network dropped without a word (a Wi-Fi to mobile
+            // switch, a long doze) still looks open, and what is sent on it
+            // goes nowhere. A ping that gets no pong fails it, so the
+            // reconnect starts within two intervals, not when TCP gives up.
+            .pingInterval(20, TimeUnit.SECONDS)
             .build()
 }
