@@ -10,6 +10,7 @@ import {
 } from "./protocol";
 
 const FALLBACK_NOTICE = "The coach can't answer right now. Go ahead when you're ready.";
+const REPLY_TIMEOUT_MS = 30_000;
 
 // Page-lifetime chat connection: the tab holds it open, closing the tab
 // drops it. No keepalive — a chat page has a human in it, and a dead
@@ -21,6 +22,8 @@ export class ChatClient {
   status = $state<"connecting" | "open" | "closed">("connecting");
 
   private ws: WebSocket | null = null;
+  private queuedMessage: ChatMessage | null = null;
+  private replyTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private url: string,
@@ -35,10 +38,8 @@ export class ChatClient {
     const ws = new WebSocket(this.url);
     this.ws = ws;
 
-    ws.onopen = () => {
-      this.status = "open";
-    };
     ws.onmessage = (event) => {
+      if (this.ws !== ws) return;
       try {
         this.handleFrame(JSON.parse(event.data as string) as ServerFrame);
       } catch {
@@ -50,7 +51,7 @@ export class ChatClient {
       this.foldStream();
       // A turn the socket dropped will never be answered.
       if (this.awaitingReply) this.offerFallback();
-      this.awaitingReply = false;
+      this.endTurn();
       this.status = "closed";
     };
   }
@@ -58,6 +59,7 @@ export class ChatClient {
   disconnect(): void {
     const ws = this.ws;
     this.ws = null;
+    this.endTurn();
     ws?.close(1000, "Page closed");
   }
 
@@ -65,14 +67,40 @@ export class ChatClient {
   // the OK itself instead of leaving the user stuck behind the lock.
   send(content: string): void {
     const trimmed = content.trim();
-    if (!trimmed || this.status === "connecting" || this.awaitingReply) return;
-    this.messages = [...this.messages, { role: "human", content: trimmed, at: Date.now() }];
-    if (this.status !== "open") {
+    if (!trimmed || this.awaitingReply) return;
+    const message: ChatMessage = { role: "human", content: trimmed, at: Date.now() };
+    this.messages = [...this.messages, message];
+    if (this.status === "closed") {
       this.offerFallback();
       return;
     }
     this.awaitingReply = true;
-    this.ws!.send(JSON.stringify({ type: ClientFrameType.Message, content: trimmed, context: this.context }));
+    this.waitForReply();
+    if (this.status === "connecting") {
+      this.queuedMessage = message;
+    } else {
+      this.sendMessage(message);
+    }
+  }
+
+  private sendMessage(message: ChatMessage): void {
+    this.ws!.send(JSON.stringify({ type: ClientFrameType.Message, content: message.content, context: this.context }));
+  }
+
+  private waitForReply(): void {
+    clearTimeout(this.replyTimer);
+    this.replyTimer = setTimeout(() => {
+      this.foldStream();
+      this.offerFallback();
+      this.disconnect();
+      this.status = "closed";
+    }, REPLY_TIMEOUT_MS);
+  }
+
+  private endTurn(): void {
+    clearTimeout(this.replyTimer);
+    this.queuedMessage = null;
+    this.awaitingReply = false;
   }
 
   // Hide everything said so far from this page; the coach's thread keeps it.
@@ -92,14 +120,25 @@ export class ChatClient {
     switch (frame.type) {
       case ServerFrameType.History:
         this.messages = historyMessages(frame.messages, this.clearedAt);
+        this.status = "open";
+        if (this.queuedMessage) {
+          const message = this.queuedMessage;
+          this.queuedMessage = null;
+          this.messages = [...this.messages, message];
+          this.sendMessage(message);
+        }
         break;
       case ServerFrameType.Chunk:
-        this.streamText += frame.content;
+        if (this.awaitingReply && frame.content) {
+          this.streamText += frame.content;
+          this.waitForReply();
+        }
         break;
       case ServerFrameType.Ok: {
         // The OK closes the turn's reply; a turn with no text gets an empty one.
         const offer = offerOf(frame);
-        if (!offer) break;
+        if (!this.awaitingReply || !offer) break;
+        this.waitForReply();
         this.foldStream();
         const last = this.messages[this.messages.length - 1];
         this.messages =
@@ -108,15 +147,19 @@ export class ChatClient {
             : [...this.messages, { role: "ai", content: "", at: Date.now(), offer }];
         break;
       }
-      case ServerFrameType.Done:
+      case ServerFrameType.Done: {
+        if (!this.awaitingReply) break;
         this.foldStream();
-        this.awaitingReply = false;
+        const reply = this.messages.at(-1);
+        if (reply?.role !== "ai" || (!reply.content.trim() && !reply.offer)) this.offerFallback();
+        this.endTurn();
         break;
+      }
       case ServerFrameType.Error:
         this.foldStream();
         this.messages = [...this.messages, { role: "error", content: frame.message, at: Date.now() }];
         if (this.awaitingReply) this.offerFallback();
-        this.awaitingReply = false;
+        this.endTurn();
         break;
     }
   }

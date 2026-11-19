@@ -241,14 +241,14 @@
 			style:background-color="var(--color-surface-2)"
 			placeholder="Your reason…"
 			bind:value={draft}
-			disabled={!client || client.status === 'connecting'}
+			disabled={!client}
 		/>
 		<button
 			type="submit"
 			class="p-2.5 rounded-xl transition-colors disabled:opacity-40"
 			style:background-color="var(--color-accent-soft)"
 			style:color="var(--color-accent-strong)"
-			disabled={!client || client.status === 'connecting' || client.awaitingReply || !draft.trim()}
+			disabled={!client || client.awaitingReply || !draft.trim()}
 			aria-label="Send"
 		>
 			<SendHorizontal size={16} />

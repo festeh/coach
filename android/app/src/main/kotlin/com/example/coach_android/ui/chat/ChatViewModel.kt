@@ -42,9 +42,7 @@ data class PendingOk(
 )
 
 // The reason the coach owes an answer to, from send until the answer is done.
-// A socket that is down at send, or drops mid-turn, means trying again, not a
-// free pass: the fallback waits until the coach has stayed out of reach for
-// REACH_TIMEOUT_MS.
+// Connection retries and streaming share the same silence timeout.
 data class Turn(
     val text: String,
     val sentAt: Instant,
@@ -103,7 +101,7 @@ class ChatViewModel(
     private var eventsJob: Job? = null
     private var focusJob: Job? = null
     private var okExpiryJob: Job? = null
-    private var reachTimeout: Job? = null
+    private var replyTimeout: Job? = null
 
     // Offers already taken this session, so a replayed history can't hand the
     // same OK out twice.
@@ -156,6 +154,7 @@ class ChatViewModel(
                 error = null,
                 pendingOk = null,
             )
+        waitForReply()
         deliver()
     }
 
@@ -236,7 +235,6 @@ class ChatViewModel(
                             messages = _state.value.messages.settled(),
                             turn = turn.copy(phase = Turn.Phase.REACHING),
                         )
-                    reach()
                 }
             }
             is ChatEvent.Connecting -> {
@@ -246,6 +244,8 @@ class ChatViewModel(
                 _state.value = _state.value.copy(connecting = false, error = null)
             }
             is ChatEvent.Chunk -> {
+                if (_state.value.turn?.phase != Turn.Phase.REPLYING || event.text.isEmpty()) return
+                waitForReply()
                 val msgs = _state.value.messages.toMutableList()
                 val lastIdx = msgs.indexOfLast { it.role == ChatMessage.Role.ASSISTANT }
                 if (lastIdx >= 0 && msgs[lastIdx].streaming) {
@@ -261,6 +261,8 @@ class ChatViewModel(
                 _state.value = _state.value.copy(messages = msgs)
             }
             is ChatEvent.Ok -> {
+                if (_state.value.turn?.phase != Turn.Phase.REPLYING) return
+                waitForReply()
                 // The OK belongs to this turn's reply: it goes on the reply
                 // after the last user message, or on an empty one if the
                 // coach said nothing.
@@ -273,11 +275,18 @@ class ChatViewModel(
                     msgs += ChatMessage(role = ChatMessage.Role.ASSISTANT, content = "", ok = event.offer)
                 }
                 _state.value = _state.value.copy(messages = msgs)
-                if (_state.value.turn == null) showOk(latestOk(msgs))
             }
             is ChatEvent.Done -> {
+                if (_state.value.turn?.phase != Turn.Phase.REPLYING) return
                 val msgs = _state.value.messages.toMutableList()
                 val lastIdx = msgs.indexOfLast { it.role == ChatMessage.Role.ASSISTANT }
+                val reply = msgs.getOrNull(lastIdx)
+                if (lastIdx <= msgs.indexOfLast { it.role == ChatMessage.Role.USER } ||
+                    reply == null || (reply.content.isBlank() && reply.ok == null)
+                ) {
+                    failTurn()
+                    return
+                }
                 // The reply was said when it finished, not when the bubble for
                 // it went up.
                 if (lastIdx >= 0 && msgs[lastIdx].streaming) {
@@ -302,7 +311,6 @@ class ChatViewModel(
         val turn = _state.value.turn ?: return
         val chat = chatService() ?: return failTurn()
         if (chat.send(turn.text, _state.value.blockedApp?.label)) {
-            reachTimeout?.cancel()
             _state.value =
                 _state.value.copy(
                     messages = _state.value.messages + ChatMessage(role = ChatMessage.Role.ASSISTANT, content = "", streaming = true),
@@ -310,17 +318,18 @@ class ChatViewModel(
                 )
         } else {
             chat.connect()
-            reach()
         }
     }
 
-    // The connection gets REACH_TIMEOUT_MS, over the service's own retries,
-    // before the user is let in without the coach.
-    private fun reach() {
-        if (reachTimeout?.isActive == true) return
-        reachTimeout =
+    private fun waitForReply() {
+        replyTimeout?.cancel()
+        replyTimeout =
             viewModelScope.launch {
-                delay(REACH_TIMEOUT_MS)
+                delay(REPLY_TIMEOUT_MS)
+                // A late frame belongs to this socket. Close it before
+                // allowing the next turn to open a new one.
+                chatService()?.disconnect()
+                _state.value = _state.value.copy(connecting = false)
                 failTurn()
             }
     }
@@ -351,13 +360,14 @@ class ChatViewModel(
     }
 
     private fun endTurn() {
-        reachTimeout?.cancel()
+        replyTimeout?.cancel()
         _state.value = _state.value.copy(turn = null)
     }
 
     // The coach can't take this reason: let the user in anyway, rather than
     // leave them walled by an outage.
     private fun failTurn() {
+        if (_state.value.turn == null) return
         endTurn()
         offerFallback(_state.value.messages.settled())
     }
@@ -437,9 +447,6 @@ class ChatViewModel(
         // app back anyway.
         private const val RELEASE_WAIT_MS = 5_000L
 
-        // How long a reason waits for the coach's connection before the user
-        // is let in without it. The service retries meanwhile: at once, then
-        // about 2, 5 and 12 seconds in when each try fails fast.
-        private const val REACH_TIMEOUT_MS = 20_000L
+        private const val REPLY_TIMEOUT_MS = 30_000L
     }
 }
