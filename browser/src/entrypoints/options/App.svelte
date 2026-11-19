@@ -15,6 +15,7 @@
 	import UpdateButton from '../../components/UpdateButton.svelte';
 	import { CoachState } from '../../lib/coachState.svelte';
 	import { getStorage, onStorageChanged } from '../../lib/storage';
+	import { telegramBlockRules } from '../../lib/telegram';
 
 	// Runes mode on purpose: a `$:` here flips the component to legacy mode,
 	// whose templates don't subscribe to runes-class signals — the header
@@ -26,11 +27,15 @@
 	let fileConnected = $state(false);
 	let reloaded = $state(false);
 	let newSite = $state('');
-	let whitelist = $state<string[]>([]);
+	let rules = $state<string[]>([]);
+	let newChannel = $state('');
 	let copied = $state(false);
 	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const canEdit = $derived(mode === 'host' || (mode === 'picker' && fileConnected));
+	const whitelist = $derived(rules.filter((line) => !/^!telegram\s/i.test(line)));
+	const blockedChannels = $derived(telegramBlockRules(rules));
+	const channelRule = $derived(telegramBlockRules(['!telegram ' + newChannel.trim()])[0]);
 
 	async function copyWhitelist() {
 		await navigator.clipboard.writeText(whitelist.join('\n'));
@@ -44,13 +49,13 @@
 	// The whitelist is file-owned (see the paths below) and synced into
 	// storage by the background; this page only displays it, live.
 	const unsubscribe = onStorageChanged((changes) => {
-		if (changes.whitelist) whitelist = changes.whitelist.newValue ?? [];
+		if (changes.whitelist) rules = changes.whitelist.newValue ?? [];
 	});
 	onDestroy(unsubscribe);
 
 	onMount(async () => {
 		const data = await getStorage('whitelist');
-		whitelist = data.whitelist;
+		rules = data.whitelist;
 		mode = await detectEditMode();
 		if (mode === 'picker') fileConnected = (await getConnectedHandle()) !== null;
 	});
@@ -74,6 +79,12 @@
 		const host = newSite.trim().replace(/^\*\./, '');
 		if (!host) return;
 		if (await addSite(host)) newSite = '';
+	}
+
+	async function addNewChannel() {
+		if (!channelRule) return;
+		const line = ['!telegram', '@' + channelRule.username, channelRule.channelId].filter(Boolean).join(' ');
+		if (await addSite(line)) newChannel = '';
 	}
 </script>
 
@@ -150,8 +161,8 @@
 		</div>
 		<p class="text-sm mb-5 max-w-[60ch]" style:color="var(--color-ink-muted)">
 			Sites you're allowed to use while focusing. Anything else gets blocked into the coach
-			chat. Each browser owns its own text file — one hostname per line, <code>#</code> for
-			comments — and syncs only from it.
+			chat. Each browser reads its own text file. Enter one hostname per line and use
+			<code>#</code> for comments.
 		</p>
 
 		<div class="rounded-lg border divide-y" style:border-color="var(--color-line)">
@@ -252,6 +263,49 @@
 				The whitelist is empty — nothing is allowed while focusing.
 			</p>
 		{/if}
+	</section>
+
+	<section class="py-8 border-t" style:border-color="var(--color-line)">
+		<h2 class="text-xl font-medium tracking-tight" style:color="var(--color-ink)">
+			Blocked Telegram channels
+		</h2>
+		<p class="text-sm mt-2" style:color="var(--color-ink-muted)">
+			These channels open Coach chat while the lock is on.
+			Include the channel ID to match Telegram’s numeric links.
+		</p>
+		{#if canEdit}
+			<form class="mt-4 flex items-center gap-3" onsubmit={(e) => {
+				e.preventDefault();
+				addNewChannel();
+			}}>
+				<input type="text" class="input flex-1" bind:value={newChannel}
+					aria-label="Telegram username and optional channel ID" placeholder="@channel 123456789" />
+				<button class="btn btn-primary" type="submit" disabled={!channelRule}>Block</button>
+			</form>
+		{:else}
+			<p class="mt-2 text-xs" style:color="var(--color-ink-muted)">
+				Edit this browser’s file using <code>!telegram @channel 123456789</code>.
+			</p>
+		{/if}
+		<ul class="mt-4 divide-y divide-line">
+			{#each blockedChannels as channel}
+				<li class="flex items-center justify-between gap-3 py-2.5">
+					<span style:color="var(--color-ink)">@{channel.username}</span>
+					{#if channel.channelId}
+						<span class="flex-1 text-xs tabular-nums" style:color="var(--color-ink-muted)">
+							{channel.channelId}
+						</span>
+					{/if}
+					{#if canEdit}
+						<button type="button" onclick={() => removeSite(channel.line)}
+							aria-label={'Remove @' + channel.username + ' from blocked channels'}
+							style:color="var(--color-ink-muted)">
+							<X size={16} />
+						</button>
+					{/if}
+				</li>
+			{/each}
+		</ul>
 	</section>
 </main>
 

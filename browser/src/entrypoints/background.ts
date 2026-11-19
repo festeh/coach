@@ -1,4 +1,4 @@
-import { blockPage, cancelPendingBlock, forgetTab, hostnameOf, noteTabCreated, type BlockResult } from "@/lib/blocking";
+import { blockPage, cancelPendingBlock, forgetTab, hostnameOf, noteTabCreated, rememberAllowedPage, type BlockResult } from "@/lib/blocking";
 import { recordVisit } from "@/lib/visits";
 import { hostReadWhitelist, hostReadBuildStamp } from "@/lib/nativeHost";
 import {
@@ -10,6 +10,7 @@ import type { ExtensionMessage } from "@/lib/background";
 import { getStorage, setStorage } from "@/lib/storage";
 import { updateIcon } from "@/lib/icons";
 import { browserSource } from "@/lib/source";
+import { TELEGRAM_HOST } from "@/lib/telegram";
 
 const serverUrl = import.meta.env.VITE_SERVER as string;
 const coachToken = (import.meta.env.VITE_COACH_TOKEN as string | undefined) ?? "";
@@ -71,6 +72,10 @@ function setupBrowserListeners(): void {
     return handleNavigation(tabId, url);
   });
 
+  browser.webNavigation.onCommitted.addListener(({ tabId, url, frameId }) => {
+    if (frameId === 0) void rememberAllowedPage(tabId, url);
+  });
+
   browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (!tabId) return;
 
@@ -78,6 +83,17 @@ function setupBrowserListeners(): void {
     if (!url) return;
     return handleNavigation(tabId, url);
   });
+
+  // Telegram switches chats in-place, including from browser Back/Forward.
+  const checkTelegramNavigation = ({ tabId, url, frameId }: { tabId: number; url: string; frameId: number }) => {
+    if (frameId === 0 && hostnameOf(url) === TELEGRAM_HOST) {
+      void rememberAllowedPage(tabId, url);
+      return handleNavigation(tabId, url);
+    }
+  };
+  const telegramOnly = { url: [{ hostEquals: TELEGRAM_HOST }] };
+  browser.webNavigation.onReferenceFragmentUpdated.addListener(checkTelegramNavigation, telegramOnly);
+  browser.webNavigation.onHistoryStateUpdated.addListener(checkTelegramNavigation, telegramOnly);
 
   browser.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === RECONNECT_CHECK_ALARM) {

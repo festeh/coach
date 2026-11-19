@@ -1,4 +1,5 @@
 import { getStorage } from "@/lib/storage";
+import { blockedTelegramChannel, TELEGRAM_HOST } from "@/lib/telegram";
 
 interface BlockOptions {
   tabId: number
@@ -30,6 +31,7 @@ export function cancelPendingBlock(tabId: number): void {
 export function forgetTab(tabId: number): void {
   cancelPendingBlock(tabId);
   newTabs.delete(tabId);
+  void browser.storage.session?.remove(pageKey(tabId)).catch(() => {});
 }
 
 async function hasDebugger(tabId: number, isCurrent: () => boolean): Promise<boolean> {
@@ -54,9 +56,43 @@ async function hasDebugger(tabId: number, isCurrent: () => boolean): Promise<boo
   return false;
 }
 
-async function shouldBlock(url: string): Promise<boolean> {
+async function blockedSite(url: string): Promise<string | undefined> {
   const { focusing, agent_release_time_left, whitelist } = await getStorage('focusing', 'agent_release_time_left', 'whitelist');
-  return (focusing || agent_release_time_left === null) && !whitelist.some(site => url.includes(site));
+  if ((!focusing && agent_release_time_left !== null) || !URL.canParse(url)) return;
+  const parsed = new URL(url);
+  const channel = blockedTelegramChannel(parsed, whitelist);
+  if (channel) return channel;
+  if (!whitelist.some(site => url.includes(site))) return parsed.hostname;
+}
+
+function pageKey(tabId: number): string {
+  return "previous_allowed_page:" + tabId;
+}
+
+export async function rememberAllowedPage(tabId: number, url: string): Promise<void> {
+  if (!/^https?:\/\//.test(url) || !URL.canParse(url)) return;
+  try {
+    if (await blockedSite(url)) return;
+    await browser.storage.session.set({ [pageKey(tabId)]: url });
+  } catch {
+    // Back can still leave the lock screen if session storage is unavailable.
+  }
+}
+
+export async function backDestination(tabId: number | undefined, blockedUrl: string): Promise<string> {
+  if (tabId !== undefined) {
+    try {
+      const key = pageKey(tabId);
+      const entry = (await browser.storage.session.get(key))[key];
+      if (typeof entry === "string" && entry !== blockedUrl && /^https?:\/\//.test(entry) &&
+          URL.canParse(entry) && !(await blockedSite(entry))) {
+        return entry;
+      }
+    } catch {
+      // Treat an unreadable session as a tab without a previous page.
+    }
+  }
+  return "about:blank";
 }
 
 export function hostnameOf(url: string): string {
@@ -71,9 +107,12 @@ export function hostnameOf(url: string): string {
 // carries the full URL, so returning lands on the page that was asked for,
 // not just its site. Only web pages come back out: anything else is ignored.
 export function blockedTargetOf(search: string): { url: string; host: string } | null {
-  const url = new URLSearchParams(search).get("blocked") ?? "";
+  const params = new URLSearchParams(search);
+  const url = params.get("blocked") ?? "";
   if (!/^https?:\/\//.test(url)) return null;
   const host = hostnameOf(url);
+  const channel = params.get("channel") ?? "";
+  if (host === TELEGRAM_HOST && /^@[a-z0-9_]{1,32}$/.test(channel)) return { url, host: channel };
   return host ? { url, host } : null;
 }
 
@@ -85,15 +124,21 @@ export async function blockPage(options: BlockOptions): Promise<BlockResult> {
   const isCurrent = () => pendingChecks.get(tabId) === check;
 
   try {
-    if (!(await shouldBlock(url)) || !isCurrent()) return notBlocked;
+    if (!(await blockedSite(url)) || !isCurrent()) return notBlocked;
+    // A tab that was already open when Coach loaded may have a committed
+    // page before the lock, even though we never saw its navigation event.
+    const previous = (await browser.tabs.get(tabId).catch(() => undefined))?.url;
+    if (isCurrent() && previous && previous !== url) await rememberAllowedPage(tabId, previous);
     if (await hasDebugger(tabId, isCurrent)) return notBlocked;
 
     // The grace period may span another navigation, a tab closing, a release,
     // or a whitelist edit. Never redirect using a superseded decision.
-    if (!isCurrent() || !(await shouldBlock(url)) || !isCurrent()) return notBlocked;
+    if (!isCurrent()) return notBlocked;
+    const target = await blockedSite(url);
+    if (!target || !isCurrent()) return notBlocked;
 
-    const target = hostnameOf(url);
-    const chatUrl = `${browser.runtime.getURL('/chat.html')}?blocked=${encodeURIComponent(url)}`;
+    const channel = target.startsWith("@") ? "&channel=" + encodeURIComponent(target) : "";
+    const chatUrl = `${browser.runtime.getURL('/chat.html')}?blocked=${encodeURIComponent(url)}${channel}`;
     try {
       await browser.tabs.update(tabId, { url: chatUrl });
       return { blocked: true, target };

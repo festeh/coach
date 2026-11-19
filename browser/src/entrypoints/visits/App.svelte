@@ -94,9 +94,8 @@
 			Recent visits
 		</h1>
 		<p class="text-sm mt-3 max-w-[60ch]" style:color="var(--color-ink-muted)">
-			The last {visits.length === 100 ? '100' : visits.length} site visits this browser session
-			— blocked ones marked, one click to whitelist. Kept in memory only; closing the browser
-			clears it.
+			The last {visits.length === 100 ? '100' : visits.length} site visits this browser session,
+			shown by base domain. Closing the browser clears the list.
 		</p>
 	</header>
 
@@ -170,7 +169,7 @@
 								? 'var(--color-good)'
 								: 'var(--color-ink-muted)'}
 							onclick={() => copyHost(visit.host)}
-							title="No file access here — copies the hostname for the whitelist file (run npm run install:host to enable one-click adds)"
+							title="Copy the base domain for the whitelist file"
 						>
 							{#if copiedHost === visit.host}
 								<Check size={12} /> Copied

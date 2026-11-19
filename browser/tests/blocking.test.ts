@@ -1,17 +1,28 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { blockedTargetOf, blockPage, cancelPendingBlock, forgetTab, noteTabCreated } from "../src/lib/blocking";
+import { backDestination, blockedTargetOf, blockPage, cancelPendingBlock, forgetTab, noteTabCreated, rememberAllowedPage } from "../src/lib/blocking";
 
 let tabId = 0;
 let attached: boolean;
 let storage: { focusing: boolean; agent_release_time_left: number | null; whitelist: string[] };
 let redirects: string[];
+let currentUrl: string | undefined;
 let api: {
   debugger?: { getTargets: () => Promise<{ tabId: number; attached: boolean }[]> };
-  storage: { local: { get: () => Promise<typeof storage> } };
+  storage: {
+    local: { get: () => Promise<typeof storage> };
+    session: {
+      get: (key: string) => Promise<Record<string, string>>;
+      set: (items: Record<string, string>) => Promise<void>;
+      remove: (key: string) => Promise<void>;
+    };
+  };
   runtime: { getURL: (path: string) => string };
-  tabs: { update: (id: number, options: { url: string }) => Promise<void> };
+  tabs: {
+    get: (id: number) => Promise<{ url?: string }>;
+    update: (id: number, options: { url: string }) => Promise<void>;
+  };
 };
 
 beforeEach(() => {
@@ -19,11 +30,23 @@ beforeEach(() => {
   attached = false;
   storage = { focusing: true, agent_release_time_left: null, whitelist: ["allowed.example"] };
   redirects = [];
+  currentUrl = undefined;
+  const pages: Record<string, string> = {};
   api = {
     debugger: { getTargets: async () => [{ tabId, attached }] },
-    storage: { local: { get: async () => ({ ...storage }) } },
+    storage: {
+      local: { get: async () => ({ ...storage }) },
+      session: {
+        get: async key => ({ [key]: pages[key] }),
+        set: async items => { Object.assign(pages, items); },
+        remove: async key => { delete pages[key]; },
+      },
+    },
     runtime: { getURL: path => `chrome-extension://coach${path}` },
-    tabs: { update: async (_id, options) => { redirects.push(options.url); } },
+    tabs: {
+      get: async () => ({ url: currentUrl }),
+      update: async (_id, options) => { redirects.push(options.url); },
+    },
   };
   (globalThis as unknown as { browser: typeof api }).browser = api;
 });
@@ -53,6 +76,51 @@ test("the chat page never navigates to a non-web blocked target", () => {
   assert.equal(blockedTargetOf("?blocked=javascript%3Aalert(1)"), null);
   assert.equal(blockedTargetOf("?blocked=blocked.example"), null);
   assert.equal(blockedTargetOf(""), null);
+});
+
+test("Back returns to the same tab's previous allowed page", async () => {
+  const previous = "https://allowed.example/docs?q=one#section";
+  const blocked = "https://blocked.example/";
+  await rememberAllowedPage(tabId, previous);
+  await rememberAllowedPage(tabId, blocked);
+  assert.equal(await backDestination(tabId, blocked), previous);
+  assert.equal(await backDestination(tabId + 1, blocked), "about:blank");
+
+  storage.whitelist = [];
+  assert.equal(await backDestination(tabId, blocked), "about:blank");
+});
+
+test("a block can recover the previous page from an already-open tab", async () => {
+  currentUrl = "https://allowed.example/already-open";
+  assert.equal((await visit()).blocked, true);
+  assert.equal(await backDestination(tabId, "https://blocked.example/"), currentUrl);
+});
+
+test("a listed Telegram channel takes precedence over the web app whitelist", async () => {
+  storage.whitelist.push("web.telegram.org", "!telegram @kekanalytics 1548817114");
+  const links = [
+    "https://web.telegram.org/k/#%40KekAnalytics",
+    "https://web.telegram.org/k/#-1548817114/123",
+    "https://web.telegram.org/a/#-1001548817114_123",
+    "https://web.telegram.org/a/#?tgaddr=tg%3A%2F%2Fresolve%3Fdomain%3Dkekanalytics",
+  ];
+  for (const url of links) {
+    assert.deepEqual(await visit(url), { blocked: true, target: "@kekanalytics" });
+    assert.deepEqual(blockedTargetOf(new URL(redirects.at(-1)!).search), { url, host: "@kekanalytics" });
+  }
+  for (const url of [
+    "https://web.telegram.org/k/",
+    "https://web.telegram.org/k/#@kekanalytics_other",
+    "https://web.telegram.org/k/#1548817114",
+  ]) {
+    assert.equal((await visit(url)).blocked, false);
+  }
+  assert.deepEqual(await visit("https://other.example/#@kekanalytics"), {
+    blocked: true, target: "other.example",
+  });
+  storage.focusing = false;
+  storage.agent_release_time_left = 60;
+  assert.equal((await visit(links[0])).blocked, false);
 });
 
 test("another tab's debugger does not exempt this tab", async () => {

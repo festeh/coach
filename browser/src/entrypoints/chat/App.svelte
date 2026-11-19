@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import { SendHorizontal, RefreshCw, Trash2 } from 'lucide-svelte';
-	import { blockedTargetOf } from '../../lib/blocking';
+	import { ArrowLeft, SendHorizontal, RefreshCw, Trash2 } from 'lucide-svelte';
+	import { backDestination, blockedTargetOf } from '../../lib/blocking';
 	import { CoachState } from '../../lib/coachState.svelte';
 	import { ChatClient } from '../../lib/chat/client.svelte';
 	import { chatWsUrl, liveOfferIndex, releaseFor, type ChatMessage } from '../../lib/chat/protocol';
@@ -17,6 +17,7 @@
 	const blocked = blockedTargetOf(location.search);
 	let client = $state<ChatClient | null>(null);
 	let draft = $state('');
+	let leaving = $state(false);
 	let scroller = $state<HTMLElement | null>(null);
 
 	// Ticked so a stale OK disappears while the page sits open.
@@ -64,11 +65,18 @@
 	let wasBlocked = true;
 	$effect(() => {
 		const open = !coach.focus && coach.agentReleaseTimeLeft !== null;
-		if (open && wasBlocked && blocked) {
+		if (open && wasBlocked && blocked && !leaving) {
 			location.href = blocked.url;
 		}
 		wasBlocked = !open;
 	});
+
+	async function goBack(): Promise<void> {
+		if (!blocked || leaving) return;
+		leaving = true;
+		const tab = await browser.tabs.getCurrent().catch(() => undefined);
+		location.replace(await backDestination(tab?.id, blocked.url));
+	}
 
 	function submit(event: Event): void {
 		event.preventDefault();
@@ -109,17 +117,31 @@
 		class="shrink-0 flex items-center justify-between px-4 py-3 border-b"
 		style:border-color="var(--color-line)"
 	>
-		<button
-			type="button"
-			class="p-1.5 rounded-lg transition-colors disabled:opacity-40"
-			style:color="var(--color-ink-subtle)"
-			disabled={!client || client.messages.length === 0 || client.awaitingReply}
-			onclick={clearChat}
-			title="Clear conversation"
-			aria-label="Clear conversation"
-		>
-			<Trash2 size={14} />
-		</button>
+		<div class="flex items-center gap-2">
+			{#if blocked}
+				<button
+					type="button"
+					class="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm disabled:opacity-40"
+					style:color="var(--color-ink)"
+					onclick={goBack}
+					disabled={leaving}
+				>
+					<ArrowLeft size={15} />
+					Back
+				</button>
+			{/if}
+			<button
+				type="button"
+				class="p-1.5 rounded-lg transition-colors disabled:opacity-40"
+				style:color="var(--color-ink-subtle)"
+				disabled={!client || client.messages.length === 0 || client.awaitingReply}
+				onclick={clearChat}
+				title="Clear conversation"
+				aria-label="Clear conversation"
+			>
+				<Trash2 size={14} />
+			</button>
+		</div>
 		<span class="text-xs" style:color="var(--color-ink-muted)">{lockLine()}</span>
 	</header>
 

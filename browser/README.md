@@ -34,6 +34,12 @@ rebuild and reinstall after changing the file in that case. These personal
 files are never tracked in Git. Locally built extension packages include the
 current whitelist for that browser.
 
+Settings also has a **Blocked Telegram channels** list. Its entries live in the
+same browser-specific file as `!telegram @username 123456789`. The numeric
+channel ID is optional and covers Telegram links that use the ID in place of
+the username. These rules take precedence over the Telegram Web whitelist
+entry while the lock is on.
+
 ## Recommended IDE Setup
 
 [VS Code](https://code.visualstudio.com/) + [Svelte](https://marketplace.visualstudio.com/items?itemName=svelte.svelte-vscode).
