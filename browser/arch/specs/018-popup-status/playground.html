@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Попап Coach: playground</title>
+<style>
+:root {
+	/* Coach's own tokens, copied from src/entrypoints/popup/app.css */
+	--surface: oklch(0.18 0.008 70);
+	--surface-2: oklch(0.22 0.008 70);
+	--ink: oklch(0.95 0.01 70);
+	--muted: oklch(0.68 0.01 70);
+	--subtle: oklch(0.45 0.01 70);
+	--accent: oklch(0.78 0.15 65);
+	--good: oklch(0.74 0.15 145);
+	--bad: oklch(0.68 0.20 25);
+	--line: oklch(0.30 0.008 70);
+	--soon: oklch(0.87 0.16 100);
+	--dark: oklch(0.17 0.02 70);
+	/* The playground around it */
+	--page: oklch(0.13 0.004 260);
+	--panel: oklch(0.165 0.005 260);
+	--edge: oklch(0.27 0.006 260);
+	color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+	background: var(--page); color: var(--ink);
+	font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif;
+	-webkit-font-smoothing: antialiased;
+	display: grid; grid-template-columns: 300px minmax(0, 1fr); min-height: 100vh;
+}
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- controls ---------- */
+.controls { background: var(--panel); border-right: 1px solid var(--edge); padding: 20px 18px 32px; }
+.controls h1 { font-size: 17px; font-weight: 600; margin: 0 0 20px; }
+.group { margin-bottom: 20px; }
+.group h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; }
+.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; padding: 2px; border-radius: 8px; background: var(--page); }
+.seg.two { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
+.seg button { padding: 6px 4px; border-radius: 6px; font-size: 13px; color: var(--muted); }
+.seg button:hover { color: var(--ink); }
+.seg button[aria-pressed=true] { background: var(--edge); color: var(--ink); }
+.check { display: flex; gap: 9px; align-items: center; padding: 4px 0; cursor: pointer; font-size: 13px; }
+.check input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+.range { display: flex; justify-content: space-between; font-size: 13px; }
+.range output { font-variant-numeric: tabular-nums; color: var(--muted); }
+input[type=range] { width: 100%; accent-color: var(--accent); margin: 8px 0 0; }
+
+/* ---------- stage ---------- */
+.stage { padding: 20px 28px 32px; min-width: 0; }
+.strip { display: grid; grid-template-columns: repeat(5, minmax(0, 168px)); gap: 12px; margin-bottom: 24px; }
+.thumb { position: relative; border-radius: 10px; border: 1px solid var(--edge); background: var(--panel); overflow: hidden; }
+.thumb .shot { height: 92px; overflow: hidden; }
+.thumb .pop { transform: scale(.42); transform-origin: 0 0; border: 0; border-radius: 0; box-shadow: none; min-height: 220px; }
+.thumb .name { padding: 7px 10px 8px; font-size: 13px; color: var(--muted); border-top: 1px solid var(--edge); }
+.thumb > button { position: absolute; inset: 0; border-radius: 10px; }
+.thumb:hover .name { color: var(--ink); }
+.thumb.on { border-color: var(--ink); }
+.thumb.on .name { color: var(--ink); }
+
+.pair { display: flex; flex-wrap: wrap; gap: 32px; align-items: flex-start; }
+.col { width: 400px; }
+.col h3 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
+.bar-mock { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 14px 0 10px; border-radius: 10px 10px 0 0; background: oklch(0.24 0.005 260); }
+.bar-mock .url { flex: 1; height: 24px; border-radius: 12px; background: oklch(0.18 0.005 260); }
+.ext { position: relative; width: 22px; height: 22px; }
+.ext svg { display: block; width: 22px; height: 22px; }
+.ext b { position: absolute; right: -9px; bottom: -6px; font: 600 10px/13px ui-sans-serif, system-ui, sans-serif; padding: 0 3px; border-radius: 3px; color: var(--dark); }
+.drop { margin-top: 6px; }
+
+.out { margin-top: 24px; max-width: 832px; border: 1px solid var(--edge); border-radius: 10px; background: var(--panel); }
+.out header { display: flex; justify-content: space-between; align-items: center; padding: 10px 10px 10px 16px; border-bottom: 1px solid var(--edge); }
+.out h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.out header button { padding: 7px 14px; border-radius: 7px; background: var(--ink); color: var(--dark); font-weight: 600; font-size: 13px; }
+.out pre { margin: 0; padding: 14px 16px 16px; white-space: pre-wrap; font: 12.5px/1.55 ui-monospace, monospace; color: oklch(0.82 0.008 70); }
+
+/* ---------- the popup itself ---------- */
+.pop { width: 400px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; box-shadow: 0 12px 32px oklch(0 0 0 / .45); display: flex; flex-direction: column; }
+.pop button { transition: background-color .15s, color .15s; }
+.tabnum { font-variant-numeric: tabular-nums; }
+
+/* today's popup */
+.old { height: 400px; }
+.old .top { display: flex; justify-content: space-between; padding: 16px 16px 0; color: var(--muted); }
+.old .top span { padding: 8px; border-radius: 8px; display: block; }
+.old .mid { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
+.old .big { font-size: 30px; font-weight: 300; letter-spacing: -.025em; line-height: 1.2; }
+.old .tiny { font-size: 11px; font-weight: 500; letter-spacing: .2em; text-transform: uppercase; color: var(--muted); }
+.old footer { border-top: 1px solid var(--line); padding: 16px 24px; display: flex; flex-direction: column; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
+.conn { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; }
+.conn i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.conn.ok i { background: var(--good); }
+.conn.down { color: var(--bad); }
+
+/* the new one */
+.new { --c: var(--accent); --fg: var(--ink); --lab: var(--c); }
+.new.open { --c: var(--good); }
+.new.ending { --c: var(--soon); }
+.offline { padding: 8px 20px; text-align: left; background: oklch(0.68 0.20 25 / .16); color: oklch(0.82 0.11 25); font-size: 13px; }
+.offline:hover { background: oklch(0.68 0.20 25 / .28); }
+.hero { padding: 20px 20px 22px; color: var(--fg); }
+.tint .hero { background: color-mix(in oklab, var(--c) 14%, var(--surface)); }
+.fill .hero { background: var(--c); --fg: var(--dark); --lab: var(--dark); }
+.quiet .hero { padding-bottom: 6px; }
+.stale .hero { filter: saturate(.45); }
+.label { display: flex; align-items: center; gap: 8px; color: var(--lab); font-weight: 600; font-size: 15px; }
+.time { font-weight: 300; letter-spacing: -.03em; line-height: 1; font-variant-numeric: tabular-nums; }
+.word { display: flex; align-items: center; gap: 14px; font-size: 40px; font-weight: 300; letter-spacing: -.025em; line-height: 1.1; }
+.word svg { color: var(--lab); }
+.l-line .time { font-size: 64px; margin: 12px 0 0 -3px; }
+.l-center .hero { display: flex; flex-direction: column; align-items: center; padding-top: 28px; }
+.l-center .time { font-size: 64px; margin-top: 12px; }
+.l-compact .hero { display: flex; align-items: center; justify-content: space-between; min-height: 72px; padding-block: 16px; }
+.l-compact .label { font-size: 17px; }
+.l-compact .time { font-size: 36px; }
+.row { display: flex; gap: 4px; padding: 8px 12px; }
+.row button { flex: auto; padding: 11px 4px; border-radius: 9px; color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 13px; }
+.row button:hover { color: var(--ink); background: var(--surface-2); }
+
+@media (max-width: 1180px) { .strip { grid-template-columns: repeat(auto-fill, 168px); } }
+@media (max-width: 760px) {
+	body { display: block; }
+	.controls { border-right: 0; border-bottom: 1px solid var(--edge); }
+	.stage { padding: 20px 16px; }
+	.col { width: 100%; max-width: 400px; }
+	.col .pop { width: 100%; }
+}
+</style>
+</head>
+<body>
+<aside class="controls">
+	<h1>Попап Coach</h1>
+	<div id="controls"></div>
+</aside>
+<main class="stage">
+	<div class="strip" id="strip"></div>
+	<div class="pair">
+		<section class="col">
+			<h3>Сейчас</h3>
+			<div class="bar-mock"><div class="url"></div><div class="ext" id="ext-old"></div></div>
+			<div class="drop" id="old"></div>
+		</section>
+		<section class="col">
+			<h3>Новый</h3>
+			<div class="bar-mock"><div class="url"></div><div class="ext" id="ext-new"></div></div>
+			<div class="drop" id="new"></div>
+		</section>
+	</div>
+	<section class="out">
+		<header><h3>Задание для Claude</h3><button type="button" id="copy">Скопировать</button></header>
+		<pre id="prompt"></pre>
+	</section>
+</main>
+
+<script>
+// Lucide shapes, the same icons the extension already uses.
+const ICONS = {
+	settings: '<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>',
+	chat: '<path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/>',
+	visits: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
+	releases: '<path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/>',
+	refresh: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
+	locked: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+	open: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>',
+	focus: '<line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/>',
+};
+ICONS.ending = ICONS.open;
+const icon = (name, size = 16) =>
+	`<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+
+// ---------- state ----------
+const RECOMMENDED = { layout: 'line', tone: 'tint', time: 'clock', nav: 'icons', badge: true };
+const PRESETS = {
+	rec: ['Рекомендую', RECOMMENDED],
+	compact: ['Компактный', { ...RECOMMENDED, layout: 'compact', tone: 'fill' }],
+	calm: ['Спокойный', { ...RECOMMENDED, tone: 'quiet', time: 'minutes' }],
+	center: ['По центру', { ...RECOMMENDED, layout: 'center', tone: 'quiet', nav: 'labels' }],
+};
+const SAMPLE = { left: 754, ending: 48, focusLeft: 1450, retry: 8 };
+const state = { ...RECOMMENDED, mode: 'open', left: SAMPLE.left, focusLeft: SAMPLE.focusLeft, retry: SAMPLE.retry };
+
+const NAMES = { locked: 'Закрыто', focus: 'Фокус', open: 'Открыто', ending: 'Последняя минута', offline: 'Нет связи' };
+const viewOf = (s) => (s.mode === 'open' && s.left <= 60 ? 'ending' : s.mode);
+
+// ---------- text ----------
+const pad = (n) => String(n).padStart(2, '0');
+function duration(sec, style) {
+	const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+	if (style === 'clock') return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+	if (sec < 60) return `${sec} s`;
+	const mins = Math.ceil(sec / 60);
+	return mins >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60} min` : `${mins} min`;
+}
+const WORDS = { locked: 'Locked', focus: 'Focus', open: 'Unlocked', ending: 'Unlocked' };
+
+// ---------- the new popup ----------
+// Parts marked data-live are patched every second without a re-render.
+function newPopup(mode, s, vals) {
+	const offline = mode === 'offline';
+	const view = offline ? 'open' : mode;
+	const left = view === 'focus' ? vals.focusLeft : vals.left;
+	const time = `<div class="time" data-live="time">${duration(left, s.time)}</div>`;
+	const label = `<div class="label">${icon(view, s.layout === 'compact' ? 20 : 16)}${WORDS[view]}</div>`;
+	const hero = view !== 'locked' ? label + time
+		: s.layout === 'compact' ? label : `<div class="word">${icon('locked', 32)}${WORDS.locked}</div>`;
+	const links = [['chat', 'Chat'], ['releases', 'Distractions'], ['visits', 'Visits'], ['settings', 'Settings']]
+		.map(([id, name]) => `<button type="button" title="${name}" aria-label="${name}">${icon(id, 18)}${s.nav === 'labels' ? name : ''}</button>`).join('');
+	return `<div class="pop new ${view} ${s.tone} l-${s.layout} ${offline ? 'stale' : ''}">
+		${offline ? `<button type="button" class="offline tabnum" data-act="retry">Offline, retry in <span data-live="retry">${vals.retry}</span> s</button>` : ''}
+		<div class="hero">${hero}</div>
+		<div class="row">${links}</div></div>`;
+}
+
+// ---------- today's popup, as App.svelte and FocusStatus.svelte draw it ----------
+function oldPopup(mode, vals) {
+	const blocked = mode === 'locked' || mode === 'focus';
+	const mid = blocked
+		? `<span style="color:var(--accent)">${icon('locked', 28)}</span><div class="big">Focusing</div>`
+		: `<div class="tiny">Not focusing</div>`;
+	const conn = mode === 'offline'
+		? `<span class="conn down tabnum"><i></i>Reconnecting in <span data-live="retry">${vals.retry}</span>s</span>`
+		: `<span class="conn ok"><i></i>Connected</span>`;
+	return `<div class="pop old"><div class="top">${['settings', 'chat', 'visits', 'releases', 'refresh'].map((n) => `<span>${icon(n)}</span>`).join('')}</div>
+		<div class="mid">${mid}</div><footer>${conn}<span>Built 2026-11-19 21:24</span></footer></div>`;
+}
+
+// ---------- toolbar icon (src/icons/*.svg) ----------
+function extIcon(mode, id) {
+	const look = mode === 'offline' ? ['#cc0000', '#ffcccc'] : mode === 'locked' || mode === 'focus' ? [`url(#${id})`, '#ffffff'] : ['#76ff03', '#1b5e20'];
+	const cross = mode === 'offline' ? '<path d="M102.4 20.5 89.2 33.7M89.2 20.5l13.2 13.2" stroke="#ffcccc" stroke-width="5" stroke-linecap="round"/>' : '';
+	return `<svg viewBox="0 0 128 128" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e17055"/><stop offset="100%" stop-color="#fdcb6e"/></linearGradient></defs>
+		<rect width="128" height="128" rx="25.6" fill="${look[0]}"/><path d="M90.6 31.6A38 38 0 1 0 90.6 96.4" fill="none" stroke="${look[1]}" stroke-width="16" stroke-linecap="round"/>${cross}</svg>`;
+}
+function badge(s) {
+	const view = viewOf(s);
+	if (!s.badge || view === 'locked' || view === 'offline') return '';
+	const left = view === 'focus' ? s.focusLeft : s.left;
+	const color = { focus: '--accent', open: '--good', ending: '--soon' }[view];
+	return `<b style="background:var(${color})">${left < 60 ? '<1m'.replace('<', '&lt;') : Math.ceil(left / 60) + 'm'}</b>`;
+}
+
+// ---------- controls ----------
+const CONTROLS = [
+	{ title: 'Расположение', seg: 'layout', options: [['line', 'Строка'], ['compact', 'Компакт'], ['center', 'Центр']] },
+	{ title: 'Цвет состояния', seg: 'tone', options: [['quiet', 'Тихо'], ['tint', 'Оттенок'], ['fill', 'Заливка']] },
+	{ title: 'Время', seg: 'time', options: [['clock', '12:34'], ['minutes', '13 min']] },
+	{ title: 'Кнопки', seg: 'nav', options: [['icons', 'Иконки'], ['labels', 'С подписями']] },
+	{ title: 'Иконка в панели', checks: [['badge', 'Оставшиеся минуты']] },
+];
+function buildControls() {
+	const presets = `<div class="group"><h2>Готовые варианты</h2><div class="seg two">${Object.entries(PRESETS).map(([id, [name]]) => `<button type="button" data-preset="${id}">${name}</button>`).join('')}</div></div>`;
+	const groups = CONTROLS.map((g) => `<div class="group"><h2>${g.title}</h2>${g.seg
+		? `<div class="seg">${g.options.map(([v, n]) => `<button type="button" data-key="${g.seg}" data-value="${v}">${n}</button>`).join('')}</div>`
+		: g.checks.map(([k, n]) => `<label class="check"><input type="checkbox" data-check="${k}">${n}</label>`).join('')}</div>`).join('');
+	const play = `<div class="group"><h2>Проверка</h2><label class="range" for="left"><span>Осталось</span><output id="left-out"></output></label>
+		<input type="range" id="left" min="5" max="3600" step="1"></div>`;
+	$('controls').innerHTML = presets + groups + play;
+}
+
+const $ = (id) => document.getElementById(id);
+const samePreset = (p) => Object.keys(RECOMMENDED).every((k) => p[k] === state[k]);
+
+function syncControls() {
+	document.querySelectorAll('[data-key]').forEach((b) => b.setAttribute('aria-pressed', state[b.dataset.key] === b.dataset.value));
+	document.querySelectorAll('[data-preset]').forEach((b) => b.setAttribute('aria-pressed', samePreset(PRESETS[b.dataset.preset][1])));
+	document.querySelectorAll('[data-check]').forEach((c) => (c.checked = state[c.dataset.check]));
+}
+
+// ---------- prompt ----------
+function promptText() {
+	const s = state;
+	const layout = {
+		line: 'Слева иконка с подписью состояния, под ней крупное время (64px, тонкое). При локе вместо времени крупно «Locked» с замком.',
+		compact: 'Одна строка: слева иконка и подпись состояния, справа время (36px). При локе только «Locked».',
+		center: 'По центру подпись состояния, под ней крупное время (64px, тонкое). При локе вместо времени крупно «Locked» с замком.',
+	}[s.layout];
+	const tone = { quiet: 'Цвет состояния только у подписи.', tint: 'Фон блока слегка окрашен в цвет состояния (14%, color-mix in oklab).', fill: 'Блок залит цветом состояния, текст тёмный.' }[s.tone];
+	return [
+		'Переделай попап расширения Coach (browser/src/entrypoints/popup/App.svelte, browser/src/components/FocusStatus.svelte). Он только для меня: никаких поясняющих строк.',
+		'',
+		'Сейчас при снятом локе он пишет «Not focusing» без времени, а фокус-сессия выглядит как обычный лок. FocusStatus показывает остаток, лишь если идёт фокус, но бэкенд при снятии лока фокус завершает.',
+		'',
+		'Состояния: «Locked» оранжевый, без времени; «Focus» оранжевый, с остатком; «Unlocked» зелёный, с остатком, в последнюю минуту жёлтый.',
+		`Вид: ${layout} ${tone}`,
+		s.time === 'clock' ? 'Время: 12:34, идёт по секундам.' : 'Время: в минутах (13 min), в последнюю минуту в секундах.',
+		`Ниже в один ряд четыре одинаковые кнопки: Chat, Distractions, Visits, Settings, ${s.nav === 'icons' ? 'только иконки' : 'иконки с подписями'} (18px). Больше кнопок нет.`,
+		'Нет связи: сверху красная строка «Offline, retry in 8 s», клик переподключает; ниже последнее известное состояние приглушённо. Когда связь есть, о ней ничего не писать.',
+		...(s.badge ? ['На иконке расширения бейдж с остатком (action.setBadgeText): «13m», в последнюю минуту «<1m». При локе и без связи бейджа нет.'] : []),
+		'Убрать: Refresh (попап сам шлёт get_focusing при открытии), «Connected». Дату сборки перенести в Settings.',
+		'',
+		'Данные: сервер присылает остаток только при изменениях, поэтому сохранённые секунды устаревают. При получении сообщения сохраняй в storage моменты окончания (release_until и focus_until, мс); focus_time_left в сообщении уже есть, но отбрасывается. CoachState считает остаток от них раз в секунду. Шапку чата (lockLine) и компактный статус в Settings переведи на то же значение.',
+		'Добавь тесты на расчёт состояния и остатка, прогони npm test и npm run check.',
+	].join('\n');
+}
+
+// ---------- render ----------
+function renderStage() {
+	const view = viewOf(state);
+	$('old').innerHTML = oldPopup(view, state);
+	$('new').innerHTML = newPopup(view, state, state);
+	$('ext-old').innerHTML = extIcon(view, 'g-old');
+	$('ext-new').innerHTML = extIcon(view, 'g-new') + badge(state);
+	document.querySelectorAll('.thumb').forEach((t) => {
+		t.classList.toggle('on', t.dataset.view === view);
+		t.querySelector(':scope > button').setAttribute('aria-pressed', t.dataset.view === view);
+	});
+	syncLeft();
+}
+function syncLeft() {
+	$('left').value = state.left;
+	$('left-out').textContent = duration(state.left, 'clock');
+}
+function renderStrip() {
+	$('strip').innerHTML = Object.entries(NAMES).map(([view, name]) => `<div class="thumb" data-view="${view}">
+		<div class="shot" inert>${newPopup(view, state, view === 'ending' ? { ...SAMPLE, left: SAMPLE.ending } : SAMPLE)}</div>
+		<div class="name">${name}</div><button type="button" aria-label="${name}"></button></div>`).join('');
+}
+function updateAll() { syncControls(); renderStrip(); renderStage(); $('prompt').textContent = promptText(); }
+
+// One second passes: patch the numbers, re-render only when the state flips.
+function tick() {
+	const before = viewOf(state);
+	if (state.mode === 'focus') { if (--state.focusLeft <= 0) { state.mode = 'locked'; state.focusLeft = SAMPLE.focusLeft; } }
+	else if (state.mode !== 'locked') { if (--state.left <= 0) { state.mode = 'locked'; state.left = SAMPLE.left; } }
+	if (state.mode === 'offline' && --state.retry <= 0) state.retry = 16;
+	const view = viewOf(state);
+	if (view !== before) return renderStage();
+
+	const set = (key, fn) => document.querySelectorAll(`.pair [data-live=${key}]`).forEach(fn);
+	set('time', (el) => (el.textContent = duration(view === 'focus' ? state.focusLeft : state.left, state.time)));
+	set('retry', (el) => (el.textContent = state.retry));
+	$('ext-new').innerHTML = extIcon(view, 'g-new') + badge(state);
+	if (document.activeElement !== $('left')) syncLeft();
+}
+
+// ---------- events ----------
+buildControls();
+$('controls').addEventListener('click', (e) => {
+	const b = e.target.closest('button');
+	if (!b) return;
+	if (b.dataset.preset) Object.assign(state, PRESETS[b.dataset.preset][1]);
+	else state[b.dataset.key] = b.dataset.value;
+	updateAll();
+});
+$('controls').addEventListener('input', (e) => {
+	if (e.target.id === 'left') {
+		state.mode = 'open'; state.left = Number(e.target.value);
+		return renderStage();
+	}
+	if (e.target.dataset.check) { state[e.target.dataset.check] = e.target.checked; updateAll(); }
+});
+$('strip').addEventListener('click', (e) => {
+	const view = e.target.closest('.thumb')?.dataset.view;
+	if (!view) return;
+	state.mode = view === 'ending' ? 'open' : view;
+	state.left = view === 'ending' ? SAMPLE.ending : SAMPLE.left;
+	state.focusLeft = SAMPLE.focusLeft; state.retry = SAMPLE.retry;
+	renderStage();
+});
+$('new').addEventListener('click', (e) => {
+	if (e.target.closest('[data-act=retry]')) { state.mode = 'open'; renderStage(); }
+});
+$('copy').addEventListener('click', async () => {
+	const text = promptText();
+	try { await navigator.clipboard.writeText(text); }
+	catch {
+		const range = document.createRange(); range.selectNodeContents($('prompt'));
+		getSelection().removeAllRanges(); getSelection().addRange(range); document.execCommand('copy');
+	}
+	$('copy').textContent = 'Скопировано';
+	setTimeout(() => ($('copy').textContent = 'Скопировать'), 1500);
+});
+updateAll();
+setInterval(tick, 1000);
+</script>
+</body>
+</html>

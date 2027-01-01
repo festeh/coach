@@ -119,7 +119,7 @@ fun AppNavigation(
                                 "settings" -> "Settings"
                                 "debug" -> "Debug"
                                 "logs" -> "Logs"
-                                "releases" -> "Releases"
+                                "releases" -> "Distractions"
                                 else -> ""
                             },
                         )

@@ -1,11 +1,12 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { ArrowLeft, SendHorizontal, RefreshCw, Trash2 } from 'lucide-svelte';
+	import FocusStatus from '../../components/FocusStatus.svelte';
 	import { backDestination, blockedTargetOf } from '../../lib/blocking';
 	import { CoachState } from '../../lib/coachState.svelte';
 	import { ChatClient } from '../../lib/chat/client.svelte';
 	import { chatWsUrl, liveOfferIndex, releaseFor, type ChatMessage } from '../../lib/chat/protocol';
-	import { clockTime, dayKey, dayLabel, formatTime } from '../../lib/format';
+	import { clockTime, dayKey, dayLabel } from '../../lib/format';
 	import { getStorage, setStorage } from '../../lib/storage';
 
 	const agentsUrl = import.meta.env.VITE_AGENTS as string;
@@ -62,9 +63,9 @@
 	// The wall came down: go back to the page whose blocking brought us here.
 	// Focus gates this too — a release granted mid-focus (impossible now, but
 	// stale frames exist) must not navigate into a still-blocked page.
+	const open = $derived(coach.status.state === 'released');
 	let wasBlocked = true;
 	$effect(() => {
-		const open = !coach.focus && coach.agentReleaseTimeLeft !== null;
 		if (open && wasBlocked && blocked && !leaving) {
 			location.href = blocked.url;
 		}
@@ -93,11 +94,6 @@
 		if (!release) return;
 		client.takeOffer(index);
 		browser.runtime.sendMessage(release);
-	}
-
-	function lockLine(): string {
-		if (coach.agentReleaseTimeLeft === null) return 'Agent lock engaged';
-		return `Released — ${formatTime(coach.agentReleaseTimeLeft)} left`;
 	}
 
 	// Tidies this browser only: the coach still remembers the last 30 days.
@@ -142,7 +138,7 @@
 				<Trash2 size={14} />
 			</button>
 		</div>
-		<span class="text-xs" style:color="var(--color-ink-muted)">{lockLine()}</span>
+		<FocusStatus compact status={coach.status} />
 	</header>
 
 	{#if blocked}
@@ -241,7 +237,7 @@
 		{/if}
 	</section>
 
-	{#if coach.focus}
+	{#if coach.status.state === 'focus'}
 		<div
 			class="shrink-0 px-4 py-2 text-xs text-center border-t"
 			style:border-color="var(--color-line)"

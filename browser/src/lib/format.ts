@@ -8,6 +8,16 @@ export function formatTime(seconds: number): string {
 	return `${secs}s`;
 }
 
+// Time left on a countdown: whole minutes, rounded up, then seconds for the
+// last one.
+export function formatLeft(seconds: number): string {
+	if (seconds < 60) return `${seconds} s`;
+	const minutes = Math.ceil(seconds / 60);
+	if (minutes < 60) return `${minutes} min`;
+	const rest = minutes % 60;
+	return `${Math.floor(minutes / 60)} h${rest ? ` ${rest} min` : ''}`;
+}
+
 // A local calendar day, comparable across dates.
 export function dayKey(date: Date): string {
 	const month = String(date.getMonth() + 1).padStart(2, '0');

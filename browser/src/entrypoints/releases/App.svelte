@@ -61,7 +61,7 @@
 			Coach
 		</div>
 		<h1 class="text-4xl font-extralight tracking-tight" style:color="var(--color-ink)">
-			Releases
+			Distractions
 		</h1>
 		<p class="text-sm mt-3 max-w-[60ch]" style:color="var(--color-ink-muted)">
 			Every time the lock came off: your reason, the coach's reply, and for how long. Newest
@@ -70,7 +70,7 @@
 	</header>
 
 	{#if loadedOnce && releases.length === 0}
-		<p class="text-sm" style:color="var(--color-ink-subtle)">No releases yet.</p>
+		<p class="text-sm" style:color="var(--color-ink-subtle)">No distractions yet.</p>
 	{/if}
 
 	{#each days as day (day.key)}
@@ -120,7 +120,7 @@
 	{/each}
 
 	{#if error}
-		<p class="text-sm mb-4" style:color="var(--color-bad)">Couldn't load releases: {error}</p>
+		<p class="text-sm mb-4" style:color="var(--color-bad)">Couldn't load distractions: {error}</p>
 	{/if}
 
 	{#if !loadedOnce || nextBefore !== null || error}

@@ -1,3 +1,4 @@
+import { lockStatus } from "@/lib/lock";
 import { getStorage } from "@/lib/storage";
 import { blockedTelegramChannel, TELEGRAM_HOST } from "@/lib/telegram";
 
@@ -57,8 +58,8 @@ async function hasDebugger(tabId: number, isCurrent: () => boolean): Promise<boo
 }
 
 async function blockedSite(url: string): Promise<string | undefined> {
-  const { focusing, agent_release_time_left, whitelist } = await getStorage('focusing', 'agent_release_time_left', 'whitelist');
-  if ((!focusing && agent_release_time_left !== null) || !URL.canParse(url)) return;
+  const { whitelist, ...times } = await getStorage('focus_until', 'release_until', 'whitelist');
+  if (lockStatus(times, Date.now()).state === "released" || !URL.canParse(url)) return;
   const parsed = new URL(url);
   const channel = blockedTelegramChannel(parsed, whitelist);
   if (channel) return channel;

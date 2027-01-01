@@ -10,6 +10,7 @@
 	--color-accent-strong: oklch(0.83 0.16 65);
 	--color-accent-soft: oklch(0.78 0.15 65 / 0.18);
 	--color-good: oklch(0.74 0.15 145);
+	--color-soon: oklch(0.87 0.16 100);
 	--color-bad: oklch(0.68 0.20 25);
 	--color-line: oklch(0.30 0.008 70);
 }

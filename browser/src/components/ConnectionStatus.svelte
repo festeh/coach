@@ -1,56 +1,30 @@
 <script lang="ts">
-	let { connected = false, reconnectAt = 0 }: { connected?: boolean; reconnectAt?: number } =
-		$props();
+	import type { CoachState } from '../lib/coachState.svelte';
 
-	let countdown = $state(0);
+	let { coach }: { coach: CoachState } = $props();
 
-	function updateCountdown() {
-		if (connected || !reconnectAt) {
-			countdown = 0;
-			return;
-		}
-		countdown = Math.max(0, Math.ceil((reconnectAt - Date.now()) / 1000));
-	}
-
-	$effect(() => {
-		if (!connected && reconnectAt) {
-			updateCountdown();
-			const interval = setInterval(updateCountdown, 1000);
-			return () => clearInterval(interval);
-		}
-		countdown = 0;
-	});
-
-	async function handleReconnect() {
-		if (!connected) {
-			try {
-				await browser.runtime.sendMessage({ type: 'reconnect' });
-			} catch (error) {
-				console.error('Error sending reconnect message:', error);
-			}
-		}
-	}
-
-	function statusText(connected: boolean, countdown: number): string {
-		if (connected) return 'Connected';
-		if (countdown > 0) return `Reconnecting in ${countdown}s`;
-		return 'Reconnecting';
-	}
+	const text = $derived(
+		coach.connected
+			? 'Connected'
+			: coach.retryIn > 0
+				? `Reconnecting in ${coach.retryIn}s`
+				: 'Reconnecting'
+	);
 </script>
 
 <button
 	type="button"
 	class="inline-flex items-center gap-2 text-sm transition-colors"
-	class:cursor-default={connected}
-	class:hover:text-ink={!connected}
-	onclick={handleReconnect}
-	disabled={connected}
-	style:color={connected ? 'var(--color-ink-muted)' : 'var(--color-bad)'}
+	class:cursor-default={coach.connected}
+	class:hover:text-ink={!coach.connected}
+	onclick={() => coach.reconnect()}
+	disabled={coach.connected}
+	style:color={coach.connected ? 'var(--color-ink-muted)' : 'var(--color-bad)'}
 >
 	<span
 		class="inline-block w-1.5 h-1.5 rounded-full"
-		class:animate-pulse={!connected}
-		style:background-color={connected ? 'var(--color-good)' : 'var(--color-bad)'}
+		class:animate-pulse={!coach.connected}
+		style:background-color={coach.connected ? 'var(--color-good)' : 'var(--color-bad)'}
 	></span>
-	<span class="font-medium tabular-nums">{statusText(connected, countdown)}</span>
+	<span class="font-medium tabular-nums">{text}</span>
 </button>

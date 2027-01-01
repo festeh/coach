@@ -1,100 +1,52 @@
 <script lang="ts">
 	import './app.css';
+	import { onMount } from 'svelte';
 	import { Settings, MessageCircle, History, ScrollText } from 'lucide-svelte';
-	import ConnectionStatus from '../../components/ConnectionStatus.svelte';
 	import FocusStatus from '../../components/FocusStatus.svelte';
-	import UpdateButton from '../../components/UpdateButton.svelte';
 	import { CoachState } from '../../lib/coachState.svelte';
 
 	const coach = new CoachState();
+	onMount(() => void coach.refresh());
 
-	function openSettings() {
-		browser.runtime.openOptionsPage();
-	}
-
-	function openChat() {
-		browser.tabs.create({ url: browser.runtime.getURL('/chat.html') });
+	function openTab(url: string) {
+		browser.tabs.create({ url });
 		window.close();
 	}
 
-	function openVisits() {
-		browser.tabs.create({ url: browser.runtime.getURL('/visits.html') });
-		window.close();
-	}
-
-	function openReleases() {
-		browser.tabs.create({ url: browser.runtime.getURL('/releases.html') });
-		window.close();
-	}
+	const buttons = [
+		{ label: 'Chat', icon: MessageCircle, open: () => openTab(browser.runtime.getURL('/chat.html')) },
+		{ label: 'Distractions', icon: ScrollText, open: () => openTab(browser.runtime.getURL('/releases.html')) },
+		{ label: 'Visits', icon: History, open: () => openTab(browser.runtime.getURL('/visits.html')) },
+		{ label: 'Settings', icon: Settings, open: () => browser.runtime.openOptionsPage() }
+	];
 </script>
 
-<main class="flex flex-col h-[400px]">
-	<header class="flex items-center justify-between px-4 pt-4">
-		<button
-			type="button"
-			class="p-2 rounded-lg transition-colors"
-			style:color="var(--color-ink-muted)"
-			onclick={openSettings}
-			onmouseenter={(e) => ((e.currentTarget as HTMLElement).style.color = 'var(--color-ink)')}
-			onmouseleave={(e) => ((e.currentTarget as HTMLElement).style.color = 'var(--color-ink-muted)')}
-			title="Settings"
-			aria-label="Settings"
-		>
-			<Settings size={16} />
-		</button>
-		<button
-			type="button"
-			class="p-2 rounded-lg transition-colors"
-			style:color="var(--color-ink-muted)"
-			onclick={openChat}
-			onmouseenter={(e) => ((e.currentTarget as HTMLElement).style.color = 'var(--color-ink)')}
-			onmouseleave={(e) => ((e.currentTarget as HTMLElement).style.color = 'var(--color-ink-muted)')}
-			title="Talk to coach"
-			aria-label="Talk to coach"
-		>
-			<MessageCircle size={16} />
-		</button>
-		<button
-			type="button"
-			class="p-2 rounded-lg transition-colors"
-			style:color="var(--color-ink-muted)"
-			onclick={openVisits}
-			onmouseenter={(e) => ((e.currentTarget as HTMLElement).style.color = 'var(--color-ink)')}
-			onmouseleave={(e) => ((e.currentTarget as HTMLElement).style.color = 'var(--color-ink-muted)')}
-			title="Recent visits"
-			aria-label="Recent visits"
-		>
-			<History size={16} />
-		</button>
-		<button
-			type="button"
-			class="p-2 rounded-lg transition-colors"
-			style:color="var(--color-ink-muted)"
-			onclick={openReleases}
-			onmouseenter={(e) => ((e.currentTarget as HTMLElement).style.color = 'var(--color-ink)')}
-			onmouseleave={(e) => ((e.currentTarget as HTMLElement).style.color = 'var(--color-ink-muted)')}
-			title="Releases"
-			aria-label="Releases"
-		>
-			<ScrollText size={16} />
-		</button>
-		<UpdateButton iconOnly updateFocus={() => coach.refresh()} />
-	</header>
+{#if coach.ready}
+	<main>
+		{#if !coach.connected}
+			<button
+				type="button"
+				class="block w-full px-5 py-2 text-left text-[13px] tabular-nums bg-bad/15 hover:bg-bad/30 transition-colors"
+				style:color="oklch(0.82 0.11 25)"
+				onclick={() => coach.reconnect()}
+			>
+				{coach.retryIn > 0 ? `Offline, retry in ${coach.retryIn} s` : 'Offline, retrying'}
+			</button>
+		{/if}
 
-	<section class="flex-1 flex items-center justify-center px-6">
-		<FocusStatus
-			focus={coach.focus}
-			agentReleaseTimeLeft={coach.agentReleaseTimeLeft}
-		/>
-	</section>
+		<FocusStatus status={coach.status} stale={!coach.connected} />
 
-	<footer
-		class="flex flex-col items-center justify-center gap-1 px-6 py-4 border-t"
-		style:border-color="var(--color-line)"
-	>
-		<ConnectionStatus connected={coach.connected} reconnectAt={coach.reconnectAt} />
-		<span class="text-xs tabular-nums" style:color="var(--color-ink-muted)" title="Extension build time (local)">
-			Built {__BUILD_DATE__}
-		</span>
-	</footer>
-</main>
+		<nav class="flex gap-1 px-3 py-2">
+			{#each buttons as { label, icon: Icon, open } (label)}
+				<button
+					type="button"
+					class="flex flex-auto items-center justify-center gap-[7px] px-1 py-[11px] rounded-[9px] text-[13px] text-ink-muted hover:text-ink hover:bg-surface-2 transition-colors"
+					onclick={open}
+				>
+					<Icon size={18} />
+					{label}
+				</button>
+			{/each}
+		</nav>
+	</main>
+{/if}

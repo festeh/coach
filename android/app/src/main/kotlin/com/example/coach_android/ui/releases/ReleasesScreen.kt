@@ -65,7 +65,7 @@ fun ReleasesScreen(viewModel: ReleasesViewModel = viewModel()) {
         if (state.loadedOnce && state.releases.isEmpty()) {
             item {
                 Text(
-                    text = "No releases yet.",
+                    text = "No distractions yet.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 16.dp),

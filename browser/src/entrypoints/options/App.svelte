@@ -103,12 +103,8 @@
 		</div>
 
 		<div class="flex flex-col items-end gap-2 pt-2">
-			<FocusStatus
-				compact
-				focus={coach.focus}
-				agentReleaseTimeLeft={coach.agentReleaseTimeLeft}
-			/>
-			<ConnectionStatus connected={coach.connected} reconnectAt={coach.reconnectAt} />
+			<FocusStatus compact status={coach.status} />
+			<ConnectionStatus {coach} />
 			<UpdateButton updateFocus={() => coach.refresh()} />
 		</div>
 	</header>
@@ -307,6 +303,8 @@
 			{/each}
 		</ul>
 	</section>
+
+	<footer class="text-xs tabular-nums" style:color="var(--color-ink-muted)">Built {__BUILD_DATE__}</footer>
 </main>
 
 <style>

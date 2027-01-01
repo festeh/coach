@@ -5,7 +5,7 @@ import { backDestination, blockedTargetOf, blockPage, cancelPendingBlock, forget
 
 let tabId = 0;
 let attached: boolean;
-let storage: { focusing: boolean; agent_release_time_left: number | null; whitelist: string[] };
+let storage: { focus_until: number; release_until: number; whitelist: string[] };
 let redirects: string[];
 let currentUrl: string | undefined;
 let api: {
@@ -28,7 +28,7 @@ let api: {
 beforeEach(() => {
   tabId++;
   attached = false;
-  storage = { focusing: true, agent_release_time_left: null, whitelist: ["allowed.example"] };
+  storage = { focus_until: 0, release_until: 0, whitelist: ["allowed.example"] };
   redirects = [];
   currentUrl = undefined;
   const pages: Record<string, string> = {};
@@ -64,6 +64,18 @@ test("an attached agent can navigate to an otherwise blocked URL", async () => {
 test("ordinary tabs still redirect into Coach", async () => {
   assert.deepEqual(await visit(), { blocked: true, target: "blocked.example" });
   assert.deepEqual(redirects, ["chrome-extension://coach/chat.html?blocked=https%3A%2F%2Fblocked.example%2F"]);
+});
+
+test("a focus session blocks even while a release runs", async () => {
+  storage.release_until = Date.now() + 60_000;
+  assert.equal((await visit()).blocked, false);
+  storage.focus_until = Date.now() + 30_000;
+  assert.equal((await visit()).blocked, true);
+});
+
+test("a release that ran out blocks again without word from the server", async () => {
+  storage.release_until = Date.now() - 1;
+  assert.equal((await visit()).blocked, true);
 });
 
 test("the chat page reads back the full blocked URL", async () => {
@@ -118,8 +130,7 @@ test("a listed Telegram channel takes precedence over the web app whitelist", as
   assert.deepEqual(await visit("https://other.example/#@kekanalytics"), {
     blocked: true, target: "other.example",
   });
-  storage.focusing = false;
-  storage.agent_release_time_left = 60;
+  storage.release_until = Date.now() + 60_000;
   assert.equal((await visit(links[0])).blocked, false);
 });
 
@@ -176,8 +187,7 @@ test("a release during the grace period is respected", async () => {
   noteTabCreated(tabId);
   const result = visit();
   await delay(10);
-  storage.focusing = false;
-  storage.agent_release_time_left = 30;
+  storage.release_until = Date.now() + 30_000;
   assert.equal((await result).blocked, false);
   assert.deepEqual(redirects, []);
 });

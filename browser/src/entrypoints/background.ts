@@ -7,6 +7,7 @@ import {
   queryAttention
 } from "@/lib/background";
 import type { ExtensionMessage } from "@/lib/background";
+import { lockStatus, lockTimes, type LockTimes } from "@/lib/lock";
 import { getStorage, setStorage } from "@/lib/storage";
 import { updateIcon } from "@/lib/icons";
 import { browserSource } from "@/lib/source";
@@ -149,6 +150,11 @@ function markDisconnectedSoon(): void {
   }, DISCONNECT_GRACE_MS);
 }
 
+// The toolbar icon of a connected browser: whether pages are blocked now.
+async function showLock(times: LockTimes): Promise<void> {
+  await updateIcon(true, lockStatus(times, Date.now()).state !== "released");
+}
+
 function cancelPendingDisconnect(): void {
   if (disconnectTimer) {
     clearTimeout(disconnectTimer);
@@ -239,8 +245,7 @@ export default defineBackground({
       onConnected: async () => {
         cancelPendingDisconnect();
         await setStorage({ connected: true, reconnect_at: 0 });
-        const { focusing, agent_release_time_left } = await getStorage("focusing", "agent_release_time_left");
-        await updateIcon(true, focusing || agent_release_time_left === null);
+        await showLock(await getStorage("focus_until", "release_until"));
         // Give the server the current attention state right away rather than
         // waiting for the next transition or heartbeat.
         void sendAttention();
@@ -254,11 +259,9 @@ export default defineBackground({
       onFocusMessage: async (message) => {
         try {
           // The one wire→storage mapping; pages read storage, never the frame.
-          await setStorage({
-            focusing: message.focusing,
-            agent_release_time_left: message.agent_release_time_left
-          });
-          await updateIcon(true, message.focusing || message.agent_release_time_left === null);
+          const times = lockTimes(message, Date.now());
+          await setStorage(times);
+          await showLock(times);
         } catch (error) {
           logError("Error saving focus to storage", error);
         }

@@ -1,9 +1,9 @@
-export interface StorageSchema {
-  focusing: boolean;
+import type { LockTimes } from "@/lib/lock";
+
+export interface StorageSchema extends LockTimes {
   whitelist: string[];
   connected: boolean;
   reconnect_at: number;
-  agent_release_time_left: number | null;
   // Messages said by then are hidden from this browser's chat (ms epoch).
   chat_cleared_at: number;
   last_reload_stamp: string;
@@ -14,11 +14,11 @@ type StorageKey = keyof StorageSchema;
 type StorageResult<K extends StorageKey> = { [P in K]: StorageSchema[P] };
 
 const DEFAULTS: StorageSchema = {
-  focusing: false,
+  focus_until: 0,
+  release_until: 0,
   whitelist: [],
   connected: false,
   reconnect_at: 0,
-  agent_release_time_left: null,
   chat_cleared_at: 0,
   last_reload_stamp: '',
 };
