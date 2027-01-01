@@ -34,6 +34,7 @@ private object ServerFrame {
     const val HISTORY = "history"
     const val CHUNK = "chunk"
     const val OK = "ok"
+    const val ASK = "ask"
     const val DONE = "done"
     const val ERROR = "error"
     const val PONG = "pong"
@@ -251,7 +252,8 @@ class AgentChatService(
                                 role = mapped,
                                 content = content,
                                 at = parseInstant(m["at"]),
-                                ok = okEvent(m["events"]),
+                                ok = event(m["events"], ServerFrame.OK)?.let(::parseOk),
+                                question = event(m["events"], ServerFrame.ASK)?.let(::parseQuestion),
                             )
                         }
                     link = Link.READY
@@ -264,6 +266,10 @@ class AgentChatService(
                 ServerFrame.OK -> {
                     val offer = parseOk(obj) ?: return
                     emit(ChatEvent.Ok(offer))
+                }
+                ServerFrame.ASK -> {
+                    val question = parseQuestion(obj) ?: return
+                    emit(ChatEvent.Ask(question))
                 }
                 ServerFrame.DONE -> {
                     emit(ChatEvent.Done)
@@ -281,13 +287,15 @@ class AgentChatService(
         }
     }
 
-    // A history entry's events, as the server replays them: the reply's OK, if
-    // it carried one.
-    private fun okEvent(events: JsonElement?): OkOffer? =
+    // One of a history entry's events, as the server replays them: the reply's
+    // OK or its question, if it carried one.
+    private fun event(
+        events: JsonElement?,
+        type: String,
+    ): JsonObject? =
         (events as? JsonArray)
             ?.mapNotNull { it as? JsonObject }
-            ?.firstOrNull { it["type"]?.jsonPrimitive?.content == ServerFrame.OK }
-            ?.let(::parseOk)
+            ?.firstOrNull { it["type"]?.jsonPrimitive?.content == type }
 
     private fun parseOk(obj: JsonObject): OkOffer? {
         val minutes = (obj["minutes"] as? JsonPrimitive)?.intOrNull
@@ -297,6 +305,16 @@ class AgentChatService(
             return null
         }
         return OkOffer(minutes = minutes, at = at)
+    }
+
+    private fun parseQuestion(obj: JsonObject): Question? {
+        val minChars = (obj["min_chars"] as? JsonPrimitive)?.intOrNull
+        val at = parseInstant(obj["at"])
+        if (minChars == null || at == null) {
+            Log.w(tag, "Ignoring malformed ask event: $obj")
+            return null
+        }
+        return Question(minChars = minChars, at = at)
     }
 
     // OffsetDateTime takes both "Z" and "+00:00"; Instant.parse on older

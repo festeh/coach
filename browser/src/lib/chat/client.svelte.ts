@@ -4,6 +4,7 @@ import {
   fallbackOffer,
   historyMessages,
   offerOf,
+  questionOf,
   type ChatMessage,
   type MessageContext,
   type ServerFrame
@@ -135,16 +136,13 @@ export class ChatClient {
         }
         break;
       case ServerFrameType.Ok: {
-        // The OK closes the turn's reply; a turn with no text gets an empty one.
         const offer = offerOf(frame);
-        if (!this.awaitingReply || !offer) break;
-        this.waitForReply();
-        this.foldStream();
-        const last = this.messages[this.messages.length - 1];
-        this.messages =
-          last?.role === "ai"
-            ? [...this.messages.slice(0, -1), { ...last, offer }]
-            : [...this.messages, { role: "ai", content: "", at: Date.now(), offer }];
+        if (offer) this.closeReply({ offer });
+        break;
+      }
+      case ServerFrameType.Ask: {
+        const question = questionOf(frame);
+        if (question) this.closeReply({ question });
         break;
       }
       case ServerFrameType.Done: {
@@ -162,6 +160,19 @@ export class ChatClient {
         this.endTurn();
         break;
     }
+  }
+
+  // An OK or a question closes the turn's reply; a turn with no text gets an
+  // empty one.
+  private closeReply(ending: Pick<ChatMessage, "offer" | "question">): void {
+    if (!this.awaitingReply) return;
+    this.waitForReply();
+    this.foldStream();
+    const last = this.messages[this.messages.length - 1];
+    this.messages =
+      last?.role === "ai"
+        ? [...this.messages.slice(0, -1), { ...last, ...ending }]
+        : [...this.messages, { role: "ai", content: "", at: Date.now(), ...ending }];
   }
 
   private offerFallback(): void {

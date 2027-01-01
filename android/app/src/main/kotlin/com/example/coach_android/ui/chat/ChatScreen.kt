@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -265,6 +266,7 @@ fun ChatScreen(
                     }
                 },
                 enabled = state.turn == null,
+                minChars = state.minChars,
             )
         }
     }
@@ -655,7 +657,9 @@ private fun InputRow(
     onValueChange: (String) -> Unit,
     onSend: () -> Unit,
     enabled: Boolean,
+    minChars: Int,
 ) {
+    val typed = value.trim().length
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier.fillMaxWidth(),
@@ -675,7 +679,7 @@ private fun InputRow(
             Spacer(Modifier.width(10.dp))
             FilledIconButton(
                 onClick = onSend,
-                enabled = enabled && value.isNotBlank(),
+                enabled = enabled && typed >= minChars,
                 modifier = Modifier.size(48.dp),
                 colors =
                     IconButtonDefaults.filledIconButtonColors(
@@ -685,10 +689,23 @@ private fun InputRow(
                         disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     ),
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Send,
-                    contentDescription = "Send",
-                )
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    // Fills up as the answer gets long enough to send.
+                    if (minChars > 1 && typed < minChars) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .fillMaxHeight(typed / minChars.toFloat())
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send",
+                    )
+                }
             }
         }
     }

@@ -8,6 +8,7 @@ import com.example.coach_android.data.agentchat.AgentChatService
 import com.example.coach_android.data.agentchat.ChatEvent
 import com.example.coach_android.data.agentchat.ChatMessage
 import com.example.coach_android.data.agentchat.OkOffer
+import com.example.coach_android.data.agentchat.Question
 import com.example.coach_android.data.preferences.PreferencesManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -66,6 +67,9 @@ data class ChatUiState(
     val releaseLeftSeconds: Int = 0,
     val blockedApp: BlockedApp? = null,
     val pendingOk: PendingOk? = null,
+    // How long the next message has to be: above 1 while the coach waits for
+    // a real answer.
+    val minChars: Int = 1,
     // Set once the release has landed; the screen hands the user back to the
     // app and calls onReturned().
     val returnTo: BlockedApp? = null,
@@ -88,6 +92,26 @@ internal fun Turn.inFlight(history: List<ChatMessage>): InFlight {
     }
 }
 
+// What the user said to get the OK at `index`: their last message before it.
+// When that answered the coach's question, the request it was asked about goes
+// first.
+internal fun List<ChatMessage>.reasonFor(index: Int): String {
+    val said = mutableListOf<String>()
+    for (i in index - 1 downTo 0) {
+        if (this[i].role != ChatMessage.Role.USER) continue
+        said.add(0, this[i].content)
+        val question = getOrNull(i - 1)?.question
+        if (question == null || this[i].content.length < question.minChars) break
+    }
+    return said.joinToString(" — ")
+}
+
+// The question still waiting for an answer: the last thing said, and fresh.
+internal fun List<ChatMessage>.openQuestion(now: Instant): Question? =
+    lastOrNull()?.question?.takeIf { now.isBefore(it.at.plus(OK_LIFETIME)) }
+
+private val OK_LIFETIME: Duration = Duration.ofMinutes(5)
+
 private val CLOCK_SKEW: Duration = Duration.ofSeconds(5)
 
 class ChatViewModel(
@@ -100,7 +124,7 @@ class ChatViewModel(
 
     private var eventsJob: Job? = null
     private var focusJob: Job? = null
-    private var okExpiryJob: Job? = null
+    private var expiryJob: Job? = null
     private var replyTimeout: Job? = null
 
     // Offers already taken this session, so a replayed history can't hand the
@@ -147,12 +171,14 @@ class ChatViewModel(
         val text = content.trim()
         if (text.isEmpty() || _state.value.turn != null) return
         val turn = Turn(text, Instant.now())
+        expiryJob?.cancel()
         _state.value =
             _state.value.copy(
                 messages = _state.value.messages + ChatMessage(role = ChatMessage.Role.USER, content = text, at = turn.sentAt),
                 turn = turn,
                 error = null,
                 pendingOk = null,
+                minChars = 1,
             )
         waitForReply()
         deliver()
@@ -175,7 +201,7 @@ class ChatViewModel(
             return
         }
         ok.offer?.let { takenOffers += it }
-        okExpiryJob?.cancel()
+        expiryJob?.cancel()
         _state.value = _state.value.copy(pendingOk = null, error = null)
 
         val app = _state.value.blockedApp ?: return
@@ -203,8 +229,8 @@ class ChatViewModel(
     fun clear() {
         if (_state.value.turn != null) return
         prefs.saveAgentChatClearedAt(Instant.now().toEpochMilli())
-        okExpiryJob?.cancel()
-        _state.value = _state.value.copy(messages = visible(_state.value.messages), pendingOk = null)
+        expiryJob?.cancel()
+        _state.value = _state.value.copy(messages = visible(_state.value.messages), pendingOk = null, minChars = 1)
     }
 
     // What this phone shows: everything said after its last clear, and any
@@ -220,7 +246,7 @@ class ChatViewModel(
                 val history = visible(event.messages)
                 _state.value = _state.value.copy(messages = history, connecting = false, error = null)
                 val turn = _state.value.turn
-                if (turn == null) showOk(latestOk(history)) else resume(turn, history)
+                if (turn == null) showEnding(history) else resume(turn, history)
             }
             is ChatEvent.Disconnected -> {
                 val turn = _state.value.turn
@@ -260,22 +286,8 @@ class ChatViewModel(
                 }
                 _state.value = _state.value.copy(messages = msgs)
             }
-            is ChatEvent.Ok -> {
-                if (_state.value.turn?.phase != Turn.Phase.REPLYING) return
-                waitForReply()
-                // The OK belongs to this turn's reply: it goes on the reply
-                // after the last user message, or on an empty one if the
-                // coach said nothing.
-                val msgs = _state.value.messages.toMutableList()
-                val lastUser = msgs.indexOfLast { it.role == ChatMessage.Role.USER }
-                val lastIdx = msgs.indexOfLast { it.role == ChatMessage.Role.ASSISTANT }
-                if (lastIdx > lastUser) {
-                    msgs[lastIdx] = msgs[lastIdx].copy(ok = event.offer)
-                } else {
-                    msgs += ChatMessage(role = ChatMessage.Role.ASSISTANT, content = "", ok = event.offer)
-                }
-                _state.value = _state.value.copy(messages = msgs)
-            }
+            is ChatEvent.Ok -> closeReply { it.copy(ok = event.offer) }
+            is ChatEvent.Ask -> closeReply { it.copy(question = event.question) }
             is ChatEvent.Done -> {
                 if (_state.value.turn?.phase != Turn.Phase.REPLYING) return
                 val msgs = _state.value.messages.toMutableList()
@@ -294,7 +306,7 @@ class ChatViewModel(
                 }
                 _state.value = _state.value.copy(messages = msgs)
                 endTurn()
-                showOk(latestOk(msgs))
+                showEnding(msgs)
             }
             is ChatEvent.Error -> {
                 _state.value = _state.value.copy(connecting = false, error = event.message)
@@ -303,6 +315,22 @@ class ChatViewModel(
                 if (_state.value.turn != null) failTurn()
             }
         }
+    }
+
+    // An OK or a question belongs to this turn's reply: it goes on the reply
+    // after the last user message, or on an empty one if the coach said nothing.
+    private fun closeReply(withEnding: (ChatMessage) -> ChatMessage) {
+        if (_state.value.turn?.phase != Turn.Phase.REPLYING) return
+        waitForReply()
+        val msgs = _state.value.messages.toMutableList()
+        val lastUser = msgs.indexOfLast { it.role == ChatMessage.Role.USER }
+        val lastIdx = msgs.indexOfLast { it.role == ChatMessage.Role.ASSISTANT }
+        if (lastIdx > lastUser) {
+            msgs[lastIdx] = withEnding(msgs[lastIdx])
+        } else {
+            msgs += withEnding(ChatMessage(role = ChatMessage.Role.ASSISTANT, content = ""))
+        }
+        _state.value = _state.value.copy(messages = msgs)
     }
 
     // Sends the turn's reason if the coach is listening. If not, connects now;
@@ -351,7 +379,7 @@ class ChatViewModel(
             // Answered while the socket was down: show the answer and its OK.
             InFlight.ANSWERED -> {
                 endTurn()
-                showOk(latestOk(history))
+                showEnding(history)
             }
             // Heard, but the answer went down with the old socket. Saying it
             // again would start a second turn on the coach's side.
@@ -386,7 +414,7 @@ class ChatViewModel(
                     role = ChatMessage.Role.NOTICE,
                     content = "Coach can't be reached right now. Go ahead — take $FALLBACK_MINUTES minutes.",
                 )
-        okExpiryJob?.cancel()
+        expiryJob?.cancel()
         _state.value =
             _state.value.copy(
                 messages = withNotice,
@@ -410,27 +438,27 @@ class ChatViewModel(
         if (last.role != ChatMessage.Role.ASSISTANT || last.streaming) return null
         val offer = last.ok ?: return null
         if (offer in takenOffers || !Instant.now().isBefore(offer.at.plus(OK_LIFETIME))) return null
-        val reason = messages.subList(0, idx).lastOrNull { it.role == ChatMessage.Role.USER }?.content ?: ""
         return PendingOk(
             messageIndex = idx,
             minutes = offer.minutes,
-            reason = reason,
+            reason = messages.reasonFor(idx),
             reply = last.content,
             source = SOURCE_CHAT,
             offer = offer,
         )
     }
 
-    private fun showOk(ok: PendingOk?) {
-        okExpiryJob?.cancel()
-        _state.value = _state.value.copy(pendingOk = ok)
-        val offer = ok?.offer ?: return
-        okExpiryJob =
+    // How the latest reply ended, an OK or a question, until it goes stale.
+    private fun showEnding(messages: List<ChatMessage>) {
+        val ok = latestOk(messages)
+        val question = messages.openQuestion(Instant.now())
+        expiryJob?.cancel()
+        _state.value = _state.value.copy(pendingOk = ok, minChars = question?.minChars ?: 1)
+        val at = ok?.offer?.at ?: question?.at ?: return
+        expiryJob =
             viewModelScope.launch {
-                delay(Duration.between(Instant.now(), offer.at.plus(OK_LIFETIME)).toMillis().coerceAtLeast(0))
-                if (_state.value.pendingOk?.offer == offer) {
-                    _state.value = _state.value.copy(pendingOk = null)
-                }
+                delay(Duration.between(Instant.now(), at.plus(OK_LIFETIME)).toMillis().coerceAtLeast(0))
+                _state.value = _state.value.copy(pendingOk = null, minChars = 1)
             }
     }
 
@@ -438,7 +466,6 @@ class ChatViewModel(
         FocusMonitorService.getInstance()?.getAgentChatService()
 
     companion object {
-        private val OK_LIFETIME: Duration = Duration.ofMinutes(5)
         private const val FALLBACK_MINUTES = 10
         private const val SOURCE_CHAT = "chat"
         private const val SOURCE_FALLBACK = "fallback"

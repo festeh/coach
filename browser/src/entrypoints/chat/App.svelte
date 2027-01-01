@@ -5,7 +5,7 @@
 	import { backDestination, blockedTargetOf } from '../../lib/blocking';
 	import { CoachState } from '../../lib/coachState.svelte';
 	import { ChatClient } from '../../lib/chat/client.svelte';
-	import { chatWsUrl, liveOfferIndex, releaseFor, type ChatMessage } from '../../lib/chat/protocol';
+	import { chatWsUrl, liveOfferIndex, minChars, releaseFor, type ChatMessage } from '../../lib/chat/protocol';
 	import { clockTime, dayKey, dayLabel } from '../../lib/format';
 	import { getStorage, setStorage } from '../../lib/storage';
 
@@ -26,6 +26,11 @@
 	const offerIndex = $derived(
 		client && !client.awaitingReply ? liveOfferIndex(client.messages, now) : -1
 	);
+
+	const typed = $derived(draft.trim().length);
+	// Above 1 while the coach waits for a real answer.
+	const needed = $derived(client ? minChars(client.messages, now) : 1);
+	const tooShort = $derived(needed > 1 && typed < needed);
 
 	onMount(async () => {
 		const { chat_cleared_at } = await getStorage('chat_cleared_at');
@@ -81,7 +86,7 @@
 
 	function submit(event: Event): void {
 		event.preventDefault();
-		if (!client) return;
+		if (!client || typed < needed) return;
 		client.send(draft);
 		draft = '';
 	}
@@ -263,13 +268,21 @@
 		/>
 		<button
 			type="submit"
-			class="p-2.5 rounded-xl transition-colors disabled:opacity-40"
+			class="relative overflow-hidden p-2.5 rounded-xl transition-colors {tooShort ? '' : 'disabled:opacity-40'}"
 			style:background-color="var(--color-accent-soft)"
 			style:color="var(--color-accent-strong)"
-			disabled={!client || client.awaitingReply || !draft.trim()}
+			disabled={!client || client.awaitingReply || typed < needed}
 			aria-label="Send"
 		>
-			<SendHorizontal size={16} />
+			<!-- Fills up as the answer gets long enough to send. -->
+			{#if tooShort}
+				<span
+					class="absolute inset-x-0 bottom-0"
+					style:height="{(typed / needed) * 100}%"
+					style:background-color="var(--color-accent-soft)"
+				></span>
+			{/if}
+			<SendHorizontal size={16} class="relative {tooShort ? 'opacity-55' : ''}" />
 		</button>
 	</form>
 </main>

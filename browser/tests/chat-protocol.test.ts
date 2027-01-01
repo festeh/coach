@@ -6,6 +6,7 @@ import {
   fallbackOffer,
   historyMessages,
   liveOfferIndex,
+  minChars,
   releaseFor,
   type ChatMessage
 } from "../src/lib/chat/protocol";
@@ -100,4 +101,33 @@ test("a fallback OK releases ten minutes without a coach reply", () => {
 
 test("a message without an OK releases nothing", () => {
   assert.equal(releaseFor([{ role: "ai", content: "Hi", at: AT_MS }], 0), null);
+});
+
+const QUESTION = { minChars: 40, at: AT_MS };
+const asked: ChatMessage[] = [
+  { role: "human", content: "30 минут твиттер", at: AT_MS },
+  { role: "ai", content: "Было там что-то стоящее?", at: AT_MS, question: QUESTION }
+];
+
+test("history keeps the question on the reply that asked it", () => {
+  const ask = { type: "ask", min_chars: 40, at: AT };
+  assert.deepEqual(historyMessages([{ role: "ai", content: "Ну что там?", at: AT, events: [ask] }]), [
+    { role: "ai", content: "Ну что там?", at: AT_MS, question: QUESTION }
+  ]);
+});
+
+test("a question holds back short messages while it is fresh and the last thing said", () => {
+  assert.equal(minChars(asked, AT_MS + 1000), 40);
+  assert.equal(minChars(asked, AT_MS + OFFER_FRESH_MS), 1);
+  assert.equal(minChars([...asked, { role: "human", content: "x", at: AT_MS }], AT_MS), 1);
+  assert.equal(minChars([], AT_MS), 1);
+});
+
+test("the OK for an answer journals the request and the answer", () => {
+  const answer = "нет, просто листал, потому что не хотел работать";
+  const ok: ChatMessage = { role: "ai", content: "Третий раз.", at: AT_MS, offer: { minutes: 15, at: AT_MS, source: "chat" } };
+  const reason = (said: string) => releaseFor([...asked, { role: "human", content: said, at: AT_MS }, ok], 3)?.message;
+  assert.equal(reason(answer), `30 минут твиттер — ${answer}`);
+  // The question had gone stale: this is a request of its own.
+  assert.equal(reason("напечатать договор"), "напечатать договор");
 });

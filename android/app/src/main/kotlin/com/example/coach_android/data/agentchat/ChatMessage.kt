@@ -13,6 +13,8 @@ data class ChatMessage(
     // The coach's OK on this reply: how long it lets the user in, and when it
     // was offered. Only the latest reply's OK is ever shown, and only briefly.
     val ok: OkOffer? = null,
+    // The coach's question on this reply, which waits for an answer.
+    val question: Question? = null,
 ) {
     // NOTICE is local: said by the app, not the coach, and never sent.
     enum class Role { USER, ASSISTANT, NOTICE }
@@ -23,10 +25,18 @@ data class OkOffer(
     val at: Instant,
 )
 
+// Until it is answered in `minChars` or more, or goes stale like an OK,
+// nothing shorter is sent.
+data class Question(
+    val minChars: Int,
+    val at: Instant,
+)
+
 sealed interface ChatEvent {
     data class History(val messages: List<ChatMessage>) : ChatEvent
     data class Chunk(val text: String) : ChatEvent
     data class Ok(val offer: OkOffer) : ChatEvent
+    data class Ask(val question: Question) : ChatEvent
     data object Done : ChatEvent
 
     // The coach's side failed: an error frame from the server, or no server

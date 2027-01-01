@@ -11,6 +11,13 @@ export interface Offer {
   source: ReleaseSource;
 }
 
+// The coach's question: until it is answered in `minChars` or more, or goes
+// stale like an OK, nothing shorter is sent.
+export interface Question {
+  minChars: number;
+  at: number;
+}
+
 export interface ChatMessage {
   // "notice" is page-local (e.g. the fallback OK when the coach can't
   // answer) — never sent, never part of the agent thread.
@@ -20,6 +27,7 @@ export interface ChatMessage {
   // clock for what happens while it is open.
   at: number;
   offer?: Offer;
+  question?: Question;
 }
 
 // Every device talks in this one thread, so the coach hears the phone and the
@@ -41,6 +49,7 @@ export const ServerFrameType = {
   History: "history",
   Chunk: "chunk",
   Ok: "ok",
+  Ask: "ask",
   Done: "done",
   Error: "error",
   Pong: "pong"
@@ -59,6 +68,13 @@ export interface OkEvent {
   at: string;
 }
 
+// The coach's question: the reply it closes waits for an answer.
+export interface AskEvent {
+  type: typeof ServerFrameType.Ask;
+  min_chars: number;
+  at: string;
+}
+
 export interface HistoryEntry {
   role: string;
   content: string;
@@ -67,12 +83,13 @@ export interface HistoryEntry {
 }
 
 // Frames the server sends. History arrives once on connect (and after a
-// clear); a turn is zero or more chunks, an optional ok, then done; error
+// clear); a turn is zero or more chunks, an optional ok or ask, then done; error
 // ends a turn.
 export type ServerFrame =
   | { type: typeof ServerFrameType.History; messages: HistoryEntry[] }
   | { type: typeof ServerFrameType.Chunk; content: string }
   | OkEvent
+  | AskEvent
   | { type: typeof ServerFrameType.Done; message_id: string }
   | { type: typeof ServerFrameType.Error; message: string }
   | { type: typeof ServerFrameType.Pong };
@@ -88,12 +105,19 @@ export function offerOf(event: { type: string }): Offer | undefined {
   return Number.isNaN(at) ? undefined : { minutes: event.minutes, at, source: "chat" };
 }
 
+export function questionOf(event: { type: string }): Question | undefined {
+  const ask = event as Partial<AskEvent>;
+  if (ask.type !== ServerFrameType.Ask || typeof ask.min_chars !== "number") return undefined;
+  const at = Date.parse(ask.at ?? "");
+  return Number.isNaN(at) ? undefined : { minChars: ask.min_chars, at };
+}
+
 export function fallbackOffer(now: number): Offer {
   return { minutes: FALLBACK_MINUTES, at: now, source: "fallback" };
 }
 
 // Tool and system rows are the coach's internals, not dialogue; an AI row
-// keeps the OK its turn offered. Clearing the chat only hides it on this
+// keeps the OK its turn offered or the question it asked. Clearing the chat only hides it on this
 // device: rows said by `clearedAt` stay out of view, the thread keeps them.
 export function historyMessages(entries: HistoryEntry[], clearedAt = 0): ChatMessage[] {
   return entries
@@ -102,6 +126,8 @@ export function historyMessages(entries: HistoryEntry[], clearedAt = 0): ChatMes
       const message: ChatMessage = { role: m.role as "human" | "ai", content: m.content, at: Date.parse(m.at) };
       const offer = m.events?.map(offerOf).find((o) => o !== undefined);
       if (offer) message.offer = offer;
+      const question = m.events?.map(questionOf).find((q) => q !== undefined);
+      if (question) message.question = question;
       return message;
     })
     // Written this way round so a row without a readable stamp stays in view.
@@ -117,22 +143,36 @@ export function liveOfferIndex(messages: ChatMessage[], now: number): number {
   return last;
 }
 
-// The release an OK asks for. The reason is the user's message the offer
-// answers; the coach's reply rides along when the coach made the offer.
+// How long the next message has to be: the coach's question sets it, as long
+// as it is the last thing said and fresh.
+export function minChars(messages: ChatMessage[], now: number): number {
+  const question = messages[messages.length - 1]?.question;
+  return question && now - question.at < OFFER_FRESH_MS ? question.minChars : 1;
+}
+
+// What the user said to get an offer: their last message before it. When that
+// answered the coach's question, the request it was asked about goes first.
+function reasonFor(messages: ChatMessage[], index: number): string {
+  const said: string[] = [];
+  for (let i = index - 1; i >= 0; i--) {
+    const { role, content } = messages[i];
+    if (role !== "human") continue;
+    said.unshift(content);
+    const question = messages[i - 1]?.question;
+    if (!question || content.length < question.minChars) break;
+  }
+  return said.join(" — ");
+}
+
+// The release an OK asks for. The coach's reply rides along when the coach
+// made the offer.
 export function releaseFor(messages: ChatMessage[], index: number): ReleaseMessage | null {
   const message = messages[index];
   if (!message?.offer) return null;
-  let reason = "";
-  for (let i = index - 1; i >= 0; i--) {
-    if (messages[i].role === "human") {
-      reason = messages[i].content;
-      break;
-    }
-  }
   return {
     type: "release",
     duration: message.offer.minutes * 60,
-    message: reason,
+    message: reasonFor(messages, index),
     agent_message: message.role === "ai" ? message.content : "",
     source: message.offer.source
   };

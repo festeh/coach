@@ -87,6 +87,12 @@ class AgentChatServiceTest {
                 ChatMessage(ChatMessage.Role.USER, "one video", at = Instant.parse("2026-10-15T12:00:00.000Z")),
                 ChatMessage(ChatMessage.Role.ASSISTANT, "Go ahead.", at = Instant.parse("2026-10-15T12:00:03.500Z")),
                 ChatMessage(ChatMessage.Role.ASSISTANT, "No stamp", at = null),
+                ChatMessage(
+                    ChatMessage.Role.ASSISTANT,
+                    "Anything good?",
+                    at = Instant.parse("2026-10-15T12:40:00Z"),
+                    question = Question(minChars = 40, at = Instant.parse("2026-10-15T12:40:00Z")),
+                ),
             ),
             history.messages,
         )
@@ -99,6 +105,8 @@ class AgentChatServiceTest {
                 """{"role":"human","content":"one video","at":"2026-10-15T12:00:00.000Z"},""" +
                 """{"role":"tool","content":"{}","at":"2026-10-15T12:00:03.500Z"},""" +
                 """{"role":"ai","content":"Go ahead.","at":"2026-10-15T12:00:03.500Z"},""" +
-                """{"role":"ai","content":"No stamp"}]}"""
+                """{"role":"ai","content":"No stamp"},""" +
+                """{"role":"ai","content":"Anything good?","at":"2026-10-15T12:40:00Z",""" +
+                """"events":[{"type":"ask","min_chars":40,"at":"2026-10-15T12:40:00Z"}]}]}"""
     }
 }
